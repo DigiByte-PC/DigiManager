@@ -2,7 +2,7 @@ import React, { createContext, useContext, useState, useEffect, useRef } from 'r
 import { invoke } from '@tauri-apps/api/core';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { listen } from '@tauri-apps/api/event';
-import { APP_VERSION, getApiBaseUrl } from '../config';
+import { APP_VERSION, getApiBaseUrl, resolveApiEndpoint } from '../config';
 import { maskId, formatEditionName } from '../utils/helpers';
 
 export function compareVersions(v1: string, v2: string): number {
@@ -1852,21 +1852,37 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       console.error('Failed to get system patch status:', err);
     }
 
+    const tryFetch = async (url: string) => {
+      try {
+        const res = await fetch(`${url}/digimanager_settings.php`, {
+          headers: { 'ngrok-skip-browser-warning': 'true' },
+          signal: AbortSignal.timeout(3000)
+        });
+        const data = await res.json();
+        if (data.success && data.data) {
+          setSystemPatchConfig(data.data);
+          setIsStoreConnected(true);
+          setIsDbConnected(true);
+          return true;
+        }
+      } catch {}
+      return false;
+    };
+
     try {
-      const res = await fetch(`${getApiBaseUrl()}/digimanager_settings.php`, {
-        headers: { 'ngrok-skip-browser-warning': 'true' }
-      });
-      const data = await res.json();
-      if (data.success && data.data) {
-        setSystemPatchConfig(data.data);
-        setIsStoreConnected(true);
-        setIsDbConnected(true);
-      } else {
+      let ok = await tryFetch(getApiBaseUrl());
+      if (!ok) {
+        // Auto resolve from GitHub and retry once immediately
+        const newUrl = await resolveApiEndpoint();
+        if (newUrl) {
+          ok = await tryFetch(newUrl);
+        }
+      }
+      if (!ok) {
         setIsStoreConnected(false);
         setIsDbConnected(false);
       }
     } catch (err) {
-      console.error('Failed to fetch patch config:', err);
       setIsStoreConnected(false);
       setIsDbConnected(false);
     } finally {
