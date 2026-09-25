@@ -52,6 +52,10 @@ function AppContent() {
     try {
       await resolveApiEndpoint();
       await fetchSystemStatusAndConfig(true);
+      if (user) {
+        await syncProfile(user.username);
+        await fetchOwnedGames(user.username, true);
+      }
     } catch (e) {
       console.error(e);
     } finally {
@@ -195,26 +199,40 @@ function AppContent() {
     };
   }, []);
 
-  // 5. Silent periodic heartbeat to monitor store server connectivity (every 30 seconds & on focus)
+  // 5. Silent periodic heartbeat to monitor store server connectivity & auto-reconnect
   useEffect(() => {
     const pingServer = async () => {
       try {
         const res = await fetch(`${getApiBaseUrl()}/digimanager_settings.php`, {
           headers: { 'ngrok-skip-browser-warning': 'true' },
-          signal: AbortSignal.timeout(4000)
+          signal: AbortSignal.timeout(3000)
         });
         if (res.ok) {
           setIsStoreConnected(true);
-        } else {
-          setIsStoreConnected(false);
+          return;
         }
-      } catch {
-        setIsStoreConnected(false);
-      }
+      } catch {}
+
+      // If ping failed, automatically re-resolve new endpoint from GitHub
+      try {
+        const newUrl = await resolveApiEndpoint();
+        if (newUrl) {
+          const res2 = await fetch(`${newUrl}/digimanager_settings.php`, {
+            headers: { 'ngrok-skip-browser-warning': 'true' },
+            signal: AbortSignal.timeout(3000)
+          });
+          if (res2.ok) {
+            setIsStoreConnected(true);
+            return;
+          }
+        }
+      } catch {}
+
+      setIsStoreConnected(false);
     };
 
     pingServer();
-    const interval = setInterval(pingServer, 30000);
+    const interval = setInterval(pingServer, 15000);
     window.addEventListener('focus', pingServer);
 
     return () => {
