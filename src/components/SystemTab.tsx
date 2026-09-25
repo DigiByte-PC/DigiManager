@@ -310,15 +310,20 @@ export const SystemTab: React.FC = () => {
               </div>
             </div>
             {isStoreConnected ? (
-              <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+              <span className="inline-flex items-center gap-2 px-2.5 py-1 rounded-md text-xs font-medium bg-zinc-900/80 border border-zinc-800 text-zinc-300 shadow-sm">
+                <span className="relative flex h-2 w-2">
+                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+                  <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
+                </span>
                 <span>เชื่อมต่อแล้ว</span>
-              </div>
+              </span>
             ) : (
-              <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium bg-rose-500/10 text-rose-400 border border-rose-500/20">
-                <span className="w-1.5 h-1.5 rounded-full bg-rose-400 animate-pulse" />
+              <span className="inline-flex items-center gap-2 px-2.5 py-1 rounded-md text-xs font-medium bg-zinc-900/80 border border-zinc-800 text-zinc-400 shadow-sm">
+                <span className="relative flex h-2 w-2">
+                  <span className="relative inline-flex rounded-full h-2 w-2 bg-rose-500"></span>
+                </span>
                 <span>ไม่ได้เชื่อมต่อ</span>
-              </div>
+              </span>
             )}
           </div>
 
@@ -333,15 +338,20 @@ export const SystemTab: React.FC = () => {
               </div>
             </div>
             {isDbConnected ? (
-              <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+              <span className="inline-flex items-center gap-2 px-2.5 py-1 rounded-md text-xs font-medium bg-zinc-900/80 border border-zinc-800 text-zinc-300 shadow-sm">
+                <span className="relative flex h-2 w-2">
+                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+                  <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
+                </span>
                 <span>เชื่อมต่อแล้ว</span>
-              </div>
+              </span>
             ) : (
-              <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium bg-rose-500/10 text-rose-400 border border-rose-500/20">
-                <span className="w-1.5 h-1.5 rounded-full bg-rose-400 animate-pulse" />
+              <span className="inline-flex items-center gap-2 px-2.5 py-1 rounded-md text-xs font-medium bg-zinc-900/80 border border-zinc-800 text-zinc-400 shadow-sm">
+                <span className="relative flex h-2 w-2">
+                  <span className="relative inline-flex rounded-full h-2 w-2 bg-rose-500"></span>
+                </span>
                 <span>ไม่ได้เชื่อมต่อ</span>
-              </div>
+              </span>
             )}
           </div>
         </div>
