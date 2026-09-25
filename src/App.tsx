@@ -71,8 +71,8 @@ function AppContent() {
         console.warn('Endpoint resolution fallback:', e);
       }
 
-      // Immediately check for update on app startup
-      checkAppUpdateGlobal({ forceModal: true });
+      // Immediately check for update in background
+      checkAppUpdateGlobal({ forceModal: true }).catch(() => {});
 
       // Enable autostart with Windows by default ONLY on fresh first launch (never overrides user choice)
       const autostartConfigured = localStorage.getItem('digimanager_autostart_configured');
@@ -110,7 +110,8 @@ function AppContent() {
           if (cachedLuaMap) setLuaExistsMap(JSON.parse(cachedLuaMap));
 
           setActiveTab('home');
-          await syncProfile(parsed.username);
+          // Background non-blocking sync
+          syncProfile(parsed.username).catch(() => {});
         } catch (e) {
           localStorage.removeItem('user');
           setActiveTab('login');

@@ -747,15 +747,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const syncProfile = async (username: string) => {
     setIsSyncing(true);
     try {
-      const response = await fetch(`${getApiBaseUrl()}/get_profile.php?username=${encodeURIComponent(username)}`);
+      const response = await fetch(`${getApiBaseUrl()}/get_profile.php?username=${encodeURIComponent(username)}`, {
+        headers: { 'ngrok-skip-browser-warning': 'true' },
+        signal: AbortSignal.timeout(4000)
+      });
       const data = await response.json();
       if (data.success && data.user) {
         setIsStoreConnected(true);
         setUser(data.user);
         localStorage.setItem('user', JSON.stringify(data.user));
         return data.user;
-      } else {
-        handleLogout();
       }
     } catch (err) {
       console.error('Failed to sync profile with database:', err);

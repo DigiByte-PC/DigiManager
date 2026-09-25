@@ -6,7 +6,7 @@
  */
 
 // 1. Fallback URL ค่าเริ่มต้น (หากยังไม่เคยต่อเน็ตหรืออ่านจากคลาวด์ไม่ได้)
-export const DEFAULT_API_BASE_URL = 'https://sally-gardening-likewise-perform.trycloudflare.com/D/api';
+export const DEFAULT_API_BASE_URL = 'https://routines-republicans-nashville-within.trycloudflare.com/D/api';
 
 // 2. URL สำหรับชี้เป้า API จาก GitHub (Zero-Rebuild Dynamic Resolution)
 export const GITHUB_API_ENDPOINT = 'https://api.github.com/repos/TheDigiByte/DigiManager/contents/endpoint.json';
