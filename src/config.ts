@@ -35,7 +35,7 @@ function getInitialApiBaseUrl(): string {
 export let API_BASE_URL = getInitialApiBaseUrl();
 
 // เวอร์ชันปัจจุบันของโปรแกรมเดสก์ท็อป DigiManager
-export const APP_VERSION = '0.2.3';
+export const APP_VERSION = '0.2.4';
 
 /**
  * ดึง API Base URL ที่กำลังใช้งานอยู่
