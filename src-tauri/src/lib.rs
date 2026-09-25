@@ -2046,11 +2046,13 @@ async fn resolve_remote_endpoint() -> Result<String, String> {
         .await
     {
         if resp.status().is_success() {
-            if let Ok(json) = resp.json::<serde_json::Value>().await {
-                if let Some(api_url) = json.get("api_url").and_then(|v| v.as_str()) {
-                    let clean = api_url.trim().trim_end_matches('/').to_string();
-                    if !clean.is_empty() {
-                        return Ok(clean);
+            if let Ok(text) = resp.text().await {
+                if let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) {
+                    if let Some(api_url) = json.get("api_url").and_then(|v| v.as_str()) {
+                        let clean = api_url.trim().trim_end_matches('/').to_string();
+                        if !clean.is_empty() {
+                            return Ok(clean);
+                        }
                     }
                 }
             }
@@ -2064,11 +2066,13 @@ async fn resolve_remote_endpoint() -> Result<String, String> {
         .await
     {
         if resp.status().is_success() {
-            if let Ok(json) = resp.json::<serde_json::Value>().await {
-                if let Some(api_url) = json.get("api_url").and_then(|v| v.as_str()) {
-                    let clean = api_url.trim().trim_end_matches('/').to_string();
-                    if !clean.is_empty() {
-                        return Ok(clean);
+            if let Ok(text) = resp.text().await {
+                if let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) {
+                    if let Some(api_url) = json.get("api_url").and_then(|v| v.as_str()) {
+                        let clean = api_url.trim().trim_end_matches('/').to_string();
+                        if !clean.is_empty() {
+                            return Ok(clean);
+                        }
                     }
                 }
             }
