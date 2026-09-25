@@ -2029,6 +2029,56 @@ async fn update_app_executable(
 }
 
 #[tauri::command]
+async fn resolve_remote_endpoint() -> Result<String, String> {
+    let client = match reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(3))
+        .user_agent("DigiManager-Native-Client/1.0")
+        .build() {
+            Ok(c) => c,
+            Err(e) => return Err(e.to_string()),
+        };
+
+    // 1. Primary: GitHub API contents endpoint (instant 0 cache delay)
+    if let Ok(resp) = client
+        .get("https://api.github.com/repos/TheDigiByte/DigiManager/contents/endpoint.json")
+        .header("Accept", "application/vnd.github.v3.raw")
+        .send()
+        .await
+    {
+        if resp.status().is_success() {
+            if let Ok(json) = resp.json::<serde_json::Value>().await {
+                if let Some(api_url) = json.get("api_url").and_then(|v| v.as_str()) {
+                    let clean = api_url.trim().trim_end_matches('/').to_string();
+                    if !clean.is_empty() {
+                        return Ok(clean);
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Secondary fallback: GitHub Raw
+    if let Ok(resp) = client
+        .get("https://raw.githubusercontent.com/TheDigiByte/DigiManager/main/endpoint.json")
+        .send()
+        .await
+    {
+        if resp.status().is_success() {
+            if let Ok(json) = resp.json::<serde_json::Value>().await {
+                if let Some(api_url) = json.get("api_url").and_then(|v| v.as_str()) {
+                    let clean = api_url.trim().trim_end_matches('/').to_string();
+                    if !clean.is_empty() {
+                        return Ok(clean);
+                    }
+                }
+            }
+        }
+    }
+
+    Err("Failed to resolve remote endpoint from GitHub".to_string())
+}
+
+#[tauri::command]
 fn exit_app(app: tauri::AppHandle) {
     app.exit(0);
 }
@@ -2155,7 +2205,8 @@ pub fn run() {
             check_manifest_files,
             open_depotcache_folder,
             restart_steam,
-            clear_game_cache
+            clear_game_cache,
+            resolve_remote_endpoint
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

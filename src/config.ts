@@ -5,8 +5,10 @@
  * ทำให้แอดมินสามารถเปลี่ยน Domain / Tunnel URL ผ่านหน้าเว็บ Admin ได้โดยผู้ใช้ไม่ต้องโหลดบิลด์ใหม่
  */
 
+import { invoke } from '@tauri-apps/api/core';
+
 // 1. Fallback URL ค่าเริ่มต้น (หากยังไม่เคยต่อเน็ตหรืออ่านจากคลาวด์ไม่ได้)
-export const DEFAULT_API_BASE_URL = 'https://routines-republicans-nashville-within.trycloudflare.com/D/api';
+export const DEFAULT_API_BASE_URL = 'https://challenge-junior-butter-attachment.trycloudflare.com/D/api';
 
 // 2. URL สำหรับชี้เป้า API จาก GitHub (Zero-Rebuild Dynamic Resolution)
 export const GITHUB_API_ENDPOINT = 'https://api.github.com/repos/TheDigiByte/DigiManager/contents/endpoint.json';
@@ -62,7 +64,7 @@ export function setApiBaseUrl(newUrl: string): string {
 export async function testApiUrl(url: string): Promise<boolean> {
   try {
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 2500);
+    const timeoutId = setTimeout(() => controller.abort(), 2000);
     const res = await fetch(`${url.replace(/\/+$/, '')}/digimanager_settings.php`, {
       signal: controller.signal,
       headers: { 'ngrok-skip-browser-warning': 'true' }
@@ -79,10 +81,25 @@ export async function testApiUrl(url: string): Promise<boolean> {
  * มี Timeout สั้นๆ เพื่อไม่ให้หน่วงหน้าจอ และเซฟลงแคชทันที
  */
 export async function resolveApiEndpoint(): Promise<string> {
-  // 1. ลอง GitHub API (realtime ไม่มี cache ดีเลย์)
+  // 1. ลอง Native Rust Command ก่อน (ไม่ติด CORS, ไม่ติด Rate limit, ไม่ติด Cache)
+  try {
+    const nativeUrl = await invoke<string>('resolve_remote_endpoint');
+    if (nativeUrl && typeof nativeUrl === 'string' && nativeUrl.startsWith('http')) {
+      const clean = nativeUrl.trim().replace(/\/+$/, '');
+      if (clean) {
+        setApiBaseUrl(clean);
+        console.log(`[DigiManager] Auto-resolved API URL via Native Rust: ${clean}`);
+        return clean;
+      }
+    }
+  } catch (e) {
+    console.warn('Native endpoint resolver error, falling back to web fetch:', e);
+  }
+
+  // 2. ลอง GitHub API จาก Web
   try {
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 2500);
+    const timeoutId = setTimeout(() => controller.abort(), 2000);
     const res = await fetch(GITHUB_API_ENDPOINT, {
       signal: controller.signal,
       headers: { Accept: 'application/vnd.github.v3.raw' },
