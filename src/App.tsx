@@ -41,7 +41,8 @@ function AppContent() {
     fetchSystemSpecs,
     checkAppUpdateGlobal,
     isStoreConnected,
-    setIsStoreConnected
+    setIsStoreConnected,
+    setIsDbConnected
   } = useAppContext();
 
   const [isRetryingConnect, setIsRetryingConnect] = useState(false);
@@ -209,6 +210,7 @@ function AppContent() {
         });
         if (res.ok) {
           setIsStoreConnected(true);
+          setIsDbConnected(true);
           return;
         }
       } catch {}
@@ -223,12 +225,14 @@ function AppContent() {
           });
           if (res2.ok) {
             setIsStoreConnected(true);
+            setIsDbConnected(true);
             return;
           }
         }
       } catch {}
 
       setIsStoreConnected(false);
+      setIsDbConnected(false);
     };
 
     pingServer();

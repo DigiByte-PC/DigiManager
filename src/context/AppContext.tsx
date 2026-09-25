@@ -676,6 +676,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const data = await res.json();
       if (data.success && data.data) {
         setIsStoreConnected(true);
+        setIsDbConnected(true);
         const serverVer = data.data.app_version || '0.1.0';
         const isNewer = compareVersions(serverVer, APP_VERSION) > 0;
         const nowTime = new Date().toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' });
@@ -702,10 +703,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return info;
       } else {
         setIsStoreConnected(false);
+        setIsDbConnected(false);
       }
     } catch (err) {
       console.error('Failed to check app update:', err);
       setIsStoreConnected(false);
+      setIsDbConnected(false);
       if (opts?.manual) {
         (window as any).showToast('ข้อผิดพลาด', 'ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์เพื่อเช็คอัปเดตได้', 'error');
       }
@@ -754,6 +757,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const data = await response.json();
       if (data.success && data.user) {
         setIsStoreConnected(true);
+        setIsDbConnected(true);
         setUser(data.user);
         localStorage.setItem('user', JSON.stringify(data.user));
         return data.user;
@@ -761,6 +765,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     } catch (err) {
       console.error('Failed to sync profile with database:', err);
       setIsStoreConnected(false);
+      setIsDbConnected(false);
     } finally {
       setIsSyncing(false);
     }
@@ -899,12 +904,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         // Run ultra-lightweight background silent auto-update for missing or stale scripts
         silentSyncRedeemedGames(data.games, username, map);
         setIsStoreConnected(true);
+        setIsDbConnected(true);
       } else {
         setIsStoreConnected(false);
+        setIsDbConnected(false);
       }
     } catch (err) {
       console.error('Error fetching owned games:', err);
       setIsStoreConnected(false);
+      setIsDbConnected(false);
     } finally {
       setIsLoadingGames(false);
     }
