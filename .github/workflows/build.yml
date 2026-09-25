@@ -57,12 +57,10 @@ jobs:
         run: |
           mkdir -p output
           
-          # Copy Portable .EXE
+          # Copy Portable .EXE as DigiManager.exe
           if [ -f "src-tauri/target/release/DigiManager.exe" ]; then
-            cp "src-tauri/target/release/DigiManager.exe" output/DigiManager-v${{ github.event.inputs.version }}-Portable.exe
             cp "src-tauri/target/release/DigiManager.exe" output/DigiManager.exe
           elif [ -f "src-tauri/target/release/digimanager.exe" ]; then
-            cp "src-tauri/target/release/digimanager.exe" output/DigiManager-v${{ github.event.inputs.version }}-Portable.exe
             cp "src-tauri/target/release/digimanager.exe" output/DigiManager.exe
           fi
           
