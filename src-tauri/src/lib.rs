@@ -90,13 +90,15 @@ struct ExtraFilePatch {
 
 fn get_steam_registry_values() -> Option<(String, String)> {
     if cfg!(target_os = "windows") {
+        let mut steam_path = String::new();
+        let mut auto_login_user = String::new();
+
+        // 1. Primary: HKCU\Software\Valve\Steam
         let output = create_command("reg")
             .args(&["query", "HKCU\\Software\\Valve\\Steam"])
             .output();
         if let Ok(out) = output {
             let stdout = String::from_utf8_lossy(&out.stdout);
-            let mut steam_path = String::new();
-            let mut auto_login_user = String::new();
             for line in stdout.lines() {
                 if line.contains("SteamPath") {
                     let parts: Vec<&str> = line.split_whitespace().collect();
@@ -110,13 +112,60 @@ fn get_steam_registry_values() -> Option<(String, String)> {
                     }
                 }
             }
-            if !steam_path.is_empty() {
-                if let Ok(canonical) = std::fs::canonicalize(&steam_path) {
-                    let s = canonical.to_string_lossy().to_string();
-                    steam_path = s.strip_prefix(r"\\?\").unwrap_or(&s).to_string();
+        }
+
+        // 2. Fallback for SteamPath: HKLM 64-bit / 32-bit registry
+        if steam_path.is_empty() {
+            let hklm_keys = [
+                "HKLM\\SOFTWARE\\WOW6432Node\\Valve\\Steam",
+                "HKLM\\SOFTWARE\\Valve\\Steam",
+            ];
+            for key in &hklm_keys {
+                let output = create_command("reg")
+                    .args(&["query", key, "/v", "InstallPath"])
+                    .output();
+                if let Ok(out) = output {
+                    let stdout = String::from_utf8_lossy(&out.stdout);
+                    for line in stdout.lines() {
+                        if line.contains("InstallPath") {
+                            let parts: Vec<&str> = line.split_whitespace().collect();
+                            if parts.len() >= 3 {
+                                steam_path = parts[2..].join(" ").replace("/", "\\");
+                                break;
+                            }
+                        }
+                    }
                 }
-                return Some((steam_path, auto_login_user));
+                if !steam_path.is_empty() {
+                    break;
+                }
             }
+        }
+
+        // 3. Fallback: Check standard executable paths
+        if steam_path.is_empty() {
+            let candidates = [
+                r"C:\Program Files (x86)\Steam",
+                r"C:\Program Files\Steam",
+                r"D:\Steam",
+                r"E:\Steam",
+                r"F:\Steam",
+                r"C:\Steam",
+            ];
+            for c in &candidates {
+                if std::path::Path::new(&format!("{}\\steam.exe", c)).exists() {
+                    steam_path = c.to_string();
+                    break;
+                }
+            }
+        }
+
+        if !steam_path.is_empty() {
+            if let Ok(canonical) = std::fs::canonicalize(&steam_path) {
+                let s = canonical.to_string_lossy().to_string();
+                steam_path = s.strip_prefix(r"\\?\").unwrap_or(&s).to_string();
+            }
+            return Some((steam_path, auto_login_user));
         }
     }
     None
@@ -527,6 +576,95 @@ struct ClearGameCacheResult {
     depots_detected: Vec<String>,
 }
 
+fn get_all_steam_library_paths() -> Vec<String> {
+    let mut library_paths = Vec::new();
+
+    // 1. Primary Steam installation directory
+    let mut primary_steam_path = r"C:\Program Files (x86)\Steam".to_string();
+    if let Some((path, _)) = get_steam_registry_values() {
+        if !path.is_empty() {
+            primary_steam_path = path;
+        }
+    }
+    if std::path::Path::new(&primary_steam_path).exists() {
+        library_paths.push(primary_steam_path.clone());
+    }
+
+    // 2. Parse libraryfolders.vdf from Steam directory
+    let vdf_candidates = [
+        format!("{}\\steamapps\\libraryfolders.vdf", primary_steam_path),
+        format!("{}\\config\\libraryfolders.vdf", primary_steam_path),
+    ];
+
+    for vdf_path in &vdf_candidates {
+        if let Ok(content) = std::fs::read_to_string(vdf_path) {
+            for line in content.lines() {
+                let trimmed = line.trim();
+                // Match modern VDF format: "path" "C:\\SteamLibrary"
+                if trimmed.to_lowercase().contains("\"path\"") {
+                    let parts: Vec<&str> = trimmed.split('"').collect();
+                    if parts.len() >= 4 {
+                        let path = parts[3].replace("\\\\", "\\").trim().to_string();
+                        if !path.is_empty() && std::path::Path::new(&path).exists() {
+                            library_paths.push(path);
+                        }
+                    }
+                }
+                // Match legacy VDF format: "1" "C:\\SteamLibrary" or "2" "D:\\Games\\SteamLibrary"
+                else if trimmed.starts_with('"') {
+                    let parts: Vec<&str> = trimmed.split('"').collect();
+                    if parts.len() >= 4 {
+                        let key = parts[1].trim();
+                        let val = parts[3].replace("\\\\", "\\").trim().to_string();
+                        if key.chars().all(|c| c.is_digit(10)) && (val.contains(":\\") || val.contains(":/")) {
+                            if std::path::Path::new(&val).exists() {
+                                library_paths.push(val);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Proactive Auto-Discovery across all available Windows drive letters (A: to Z:)
+    // Handles cases where Steam is on another drive (e.g. D:\Steam) and games are in C:\SteamLibrary
+    let common_subdirs = [
+        "SteamLibrary",
+        "Steam",
+        "Program Files (x86)\\Steam",
+        "Program Files\\Steam",
+        "Games\\SteamLibrary",
+        "Games\\Steam",
+    ];
+
+    for drive_letter in b'A'..=b'Z' {
+        let drive = format!("{}:\\", drive_letter as char);
+        if std::path::Path::new(&drive).exists() {
+            for subdir in &common_subdirs {
+                let candidate = format!("{}{}", drive, subdir);
+                let p = std::path::Path::new(&candidate);
+                if p.exists() && p.join("steamapps").exists() {
+                    library_paths.push(candidate);
+                }
+            }
+        }
+    }
+
+    // 4. Clean, normalize and deduplicate paths
+    let mut clean_paths = Vec::new();
+    for p in library_paths {
+        let normalized = p.replace("/", "\\").trim_end_matches('\\').to_string();
+        if !normalized.is_empty() {
+            if !clean_paths.iter().any(|existing: &String| existing.eq_ignore_ascii_case(&normalized)) {
+                clean_paths.push(normalized);
+            }
+        }
+    }
+
+    clean_paths
+}
+
 #[tauri::command]
 async fn clear_game_cache(
     app: tauri::AppHandle,
@@ -546,25 +684,8 @@ async fn clear_game_cache(
             }
         }
 
-        // 1. Gather all steam library paths
-        let library_vdf_path = format!("{}\\steamapps\\libraryfolders.vdf", steam_path);
-        let mut library_paths = vec![steam_path.clone()];
-
-        if let Ok(content) = std::fs::read_to_string(&library_vdf_path) {
-            for line in content.lines() {
-                if line.contains("\"path\"") {
-                    let parts: Vec<&str> = line.split('"').collect();
-                    if parts.len() >= 4 {
-                        let path = parts[3].replace("\\\\", "\\");
-                        if !path.trim().is_empty() {
-                            library_paths.push(path.trim().to_string());
-                        }
-                    }
-                }
-            }
-        }
-        library_paths.sort();
-        library_paths.dedup();
+        // 1. Gather all steam library paths (including C:\SteamLibrary and other drives)
+        let library_paths = get_all_steam_library_paths();
 
         let mut depots_set: std::collections::HashSet<String> = std::collections::HashSet::new();
 
@@ -725,68 +846,174 @@ fn query_install_location(registry_key: &str) -> Option<String> {
     None
 }
 
-fn get_game_install_path(game_id: &str, game_folder: &str) -> Option<String> {
-    let key1 = format!("HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Steam App {}", game_id);
-    if let Some(path) = query_install_location(&key1) {
-        if std::path::Path::new(&path).exists() {
-            return Some(path);
-        }
-    }
-    
-    let key2 = format!("HKLM\\SOFTWARE\\Wow6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Steam App {}", game_id);
-    if let Some(path) = query_install_location(&key2) {
-        if std::path::Path::new(&path).exists() {
-            return Some(path);
-        }
+fn score_game_install_directory(dir_path: &str, exe_filename: &str) -> i32 {
+    let p = std::path::Path::new(dir_path);
+    if !p.exists() || !p.is_dir() {
+        return -100_000;
     }
 
-    let mut steam_path = r"C:\Program Files (x86)\Steam".to_string();
-    if let Some((path, _)) = get_steam_registry_values() {
-        if !path.is_empty() {
-            steam_path = path;
-        }
-    }
+    let mut score = 0;
 
-    let library_vdf_path = format!("{}\\steamapps\\libraryfolders.vdf", steam_path);
-    let mut library_paths = vec![steam_path.clone()];
-
-    if let Ok(content) = std::fs::read_to_string(&library_vdf_path) {
-        for line in content.lines() {
-            if line.contains("\"path\"") {
-                let parts: Vec<&str> = line.split('"').collect();
-                if parts.len() >= 4 {
-                    let path = parts[3].replace("\\\\", "\\");
-                    if !path.trim().is_empty() {
-                        library_paths.push(path.trim().to_string());
-                    }
+    // 1. Check if target executable exists directly or inside subdirectories (Binaries/Win64, bin, etc.)
+    let clean_exe = exe_filename.trim();
+    if !clean_exe.is_empty() {
+        if p.join(clean_exe).exists() {
+            score += 5000;
+        } else {
+            let subpaths = [
+                format!("Binaries\\Win64\\{}", clean_exe),
+                format!("bin\\{}", clean_exe),
+                format!("bin\\x64\\{}", clean_exe),
+                format!("Game\\Binaries\\Win64\\{}", clean_exe),
+            ];
+            for sub in &subpaths {
+                if p.join(sub).exists() {
+                    score += 4500;
+                    break;
                 }
             }
         }
     }
 
-    // 1. Try finding by matching game_folder name in steamapps/common/
-    if !game_folder.is_empty() {
+    // 2. Inspect directory contents to detect empty leftover folders vs real populated game directories
+    if let Ok(entries) = std::fs::read_dir(p) {
+        let mut file_count = 0;
+        let mut dir_count = 0;
+        let mut has_exe_file = false;
+        let mut has_game_data_file = false;
+
+        for entry in entries.flatten().take(100) {
+            if let Ok(ft) = entry.file_type() {
+                if ft.is_file() {
+                    file_count += 1;
+                    if let Some(ext) = entry.path().extension().and_then(|s| s.to_str()) {
+                        let lower_ext = ext.to_lowercase();
+                        if lower_ext == "exe" {
+                            has_exe_file = true;
+                        } else if lower_ext == "pak" || lower_ext == "dll" || lower_ext == "dat" || lower_ext == "bin" || lower_ext == "vpk" || lower_ext == "bundle" {
+                            has_game_data_file = true;
+                        }
+                    }
+                } else if ft.is_dir() {
+                    dir_count += 1;
+                }
+            }
+        }
+
+        // Heavy penalty for empty or zombie leftover folders
+        if file_count == 0 && dir_count == 0 {
+            score -= 10_000;
+        } else if file_count == 0 && dir_count <= 2 {
+            score -= 5_000;
+        } else {
+            // Populated directory with actual game assets
+            score += (file_count.min(50) * 20) as i32;
+            score += (dir_count.min(10) * 30) as i32;
+            if has_exe_file {
+                score += 1000;
+            }
+            if has_game_data_file {
+                score += 500;
+            }
+        }
+    } else {
+        score -= 10_000;
+    }
+
+    score
+}
+
+fn get_game_install_path(game_id: &str, game_folder: &str, exe_filename: &str) -> Option<String> {
+    let clean_game_id = game_id.trim();
+    let clean_game_folder = game_folder.trim();
+    let clean_exe = exe_filename.trim();
+
+    struct Candidate {
+        path: String,
+        score: i32,
+    }
+
+    let mut candidates: Vec<Candidate> = Vec::new();
+    let mut visited_paths: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+    let mut add_candidate = |p: String, bonus: i32| {
+        let normalized = p.replace("/", "\\").trim_end_matches('\\').to_string();
+        if !normalized.is_empty() && std::path::Path::new(&normalized).exists() {
+            let lower = normalized.to_lowercase();
+            if !visited_paths.contains(&lower) {
+                visited_paths.insert(lower);
+                let base_score = score_game_install_directory(&normalized, clean_exe);
+                candidates.push(Candidate {
+                    path: normalized,
+                    score: base_score + bonus,
+                });
+            }
+        }
+    };
+
+    let library_paths = get_all_steam_library_paths();
+
+    // 1. HIGHEST PRIORITY: Check appmanifest_<game_id>.acf in each Steam library (Official Steam State)
+    if !clean_game_id.is_empty() {
         for lib in &library_paths {
-            let final_path = format!("{}\\steamapps\\common\\{}", lib, game_folder);
-            if std::path::Path::new(&final_path).exists() {
-                return Some(final_path);
+            let manifest_path = std::path::PathBuf::from(lib).join("steamapps").join(format!("appmanifest_{}.acf", clean_game_id));
+            if manifest_path.exists() {
+                if let Ok(manifest_content) = std::fs::read_to_string(&manifest_path) {
+                    for line in manifest_content.lines() {
+                        let trimmed = line.trim();
+                        if trimmed.starts_with("\"installdir\"") {
+                            let parts: Vec<&str> = trimmed.split('"').collect();
+                            if parts.len() >= 4 {
+                                let installdir = parts[3].trim();
+                                if !installdir.is_empty() {
+                                    let full_path = format!("{}\\steamapps\\common\\{}", lib, installdir);
+                                    // Massive bonus for having an active appmanifest in this library!
+                                    add_candidate(full_path, 20_000);
+                                }
+                            }
+                        }
+                    }
+                }
+                // Also if game_folder is provided, check it in this ACF-verified library
+                if !clean_game_folder.is_empty() {
+                    let full_path = format!("{}\\steamapps\\common\\{}", lib, clean_game_folder);
+                    add_candidate(full_path, 15_000);
+                }
             }
         }
     }
 
-    // 2. Fallback: Check each library path for appmanifest_<game_id>.acf
-    for lib in library_paths {
-        let manifest_path = format!("{}\\steamapps\\appmanifest_{}.acf", lib, game_id);
-        if std::path::Path::new(&manifest_path).exists() {
-            if let Ok(manifest_content) = std::fs::read_to_string(&manifest_path) {
-                for line in manifest_content.lines() {
-                    if line.contains("\"installdir\"") {
-                        let parts: Vec<&str> = line.split('"').collect();
-                        if parts.len() >= 4 {
-                            let installdir = parts[3];
-                            let final_path = format!("{}\\steamapps\\common\\{}", lib, installdir);
-                            if std::path::Path::new(&final_path).exists() {
-                                return Some(final_path);
+    // 2. PRIORITY 2: Registry Uninstall Location
+    if !clean_game_id.is_empty() {
+        let key1 = format!("HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Steam App {}", clean_game_id);
+        if let Some(path) = query_install_location(&key1) {
+            add_candidate(path, 3_000);
+        }
+        
+        let key2 = format!("HKLM\\SOFTWARE\\Wow6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Steam App {}", clean_game_id);
+        if let Some(path) = query_install_location(&key2) {
+            add_candidate(path, 3_000);
+        }
+    }
+
+    // 3. PRIORITY 3: Check matching game_folder across all libraries
+    if !clean_game_folder.is_empty() {
+        for lib in &library_paths {
+            let final_path = format!("{}\\steamapps\\common\\{}", lib, clean_game_folder);
+            add_candidate(final_path, 1_000);
+        }
+    }
+
+    // 4. PRIORITY 4: Case-insensitive scan inside steamapps/common across all libraries
+    if !clean_game_folder.is_empty() {
+        for lib in &library_paths {
+            let common_dir = std::path::PathBuf::from(lib).join("steamapps").join("common");
+            if common_dir.exists() {
+                if let Ok(entries) = std::fs::read_dir(&common_dir) {
+                    for entry in entries.flatten() {
+                        if let Some(name) = entry.file_name().to_str() {
+                            if name.eq_ignore_ascii_case(clean_game_folder) {
+                                add_candidate(entry.path().to_string_lossy().to_string(), 500);
                             }
                         }
                     }
@@ -795,12 +1022,24 @@ fn get_game_install_path(game_id: &str, game_folder: &str) -> Option<String> {
         }
     }
 
+    // Sort candidates by highest score
+    candidates.sort_by(|a, b| b.score.cmp(&a.score));
+
+    // Return the best candidate that is an active populated directory (score > 0)
+    if let Some(best) = candidates.first() {
+        if best.score > 0 {
+            return Some(best.path.clone());
+        }
+        // Fallback if all folders scored <= 0 (e.g. only empty folders exist)
+        return Some(best.path.clone());
+    }
+
     None
 }
 
 #[tauri::command]
 fn create_desktop_shortcut(game_id: String, exe_filename: String, title: String) -> bool {
-    if let Some(install_path) = get_game_install_path(&game_id, "") {
+    if let Some(install_path) = get_game_install_path(&game_id, "", &exe_filename) {
         let target_exe = format!("{}\\{}", install_path, exe_filename);
         if std::path::Path::new(&target_exe).exists() {
             let clean_title = title.replace(|c: char| !c.is_alphanumeric() && c != ' ', "");
@@ -992,7 +1231,7 @@ async fn install_patch(
     profile_sync_file: Option<String>,
     profile_sync_key: Option<String>,
 ) -> Result<String, String> {
-    let install_path = match get_game_install_path(&game_id, &game_folder) {
+    let install_path = match get_game_install_path(&game_id, &game_folder, &exe_filename) {
         Some(path) => path,
         None => return Err(format!("ไม่พบโฟลเดอร์ติดตั้งของเกม [{}] กรุณาติดตั้งเกมจาก Steam ก่อนทำการติดตั้ง Patch", title)),
     };
