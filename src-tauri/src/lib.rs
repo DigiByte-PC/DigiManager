@@ -1042,14 +1042,16 @@ fn create_desktop_shortcut(game_id: String, exe_filename: String, title: String)
     if let Some(install_path) = get_game_install_path(&game_id, "", &exe_filename) {
         let target_exe = format!("{}\\{}", install_path, exe_filename);
         if std::path::Path::new(&target_exe).exists() {
-            let clean_title = title.replace(|c: char| !c.is_alphanumeric() && c != ' ', "");
+            let clean_title = title.replace(|c: char| ['\\', '/', ':', '*', '?', '"', '<', '>', '|'].contains(&c), "");
+            let clean_title = clean_title.trim();
+            let final_title = if clean_title.is_empty() { game_id.as_str() } else { clean_title };
             let ps_script = format!(
                 "$WshShell = New-Object -ComObject WScript.Shell; \
                  $Shortcut = $WshShell.CreateShortcut(\"$Home\\Desktop\\{}.lnk\"); \
                  $Shortcut.TargetPath = '{}'; \
                  $Shortcut.WorkingDirectory = '{}'; \
                  $Shortcut.Save()",
-                clean_title, target_exe, install_path
+                final_title.replace("'", "''"), target_exe.replace("'", "''"), install_path.replace("'", "''")
             );
             
             let output = create_command("powershell")
@@ -1438,14 +1440,16 @@ async fn install_patch(
         
         let target_exe = format!("{}\\{}", install_path, exe_filename);
         if std::path::Path::new(&target_exe).exists() {
-            let clean_title = title.replace(|c: char| !c.is_alphanumeric() && c != ' ', "");
+            let clean_title = title.replace(|c: char| ['\\', '/', ':', '*', '?', '"', '<', '>', '|'].contains(&c), "");
+            let clean_title = clean_title.trim();
+            let final_title = if clean_title.is_empty() { game_id.as_str() } else { clean_title };
             let shortcut_script = format!(
                 "$WshShell = New-Object -ComObject WScript.Shell; \
                  $Shortcut = $WshShell.CreateShortcut(\"$Home\\Desktop\\{}.lnk\"); \
                  $Shortcut.TargetPath = '{}'; \
                  $Shortcut.WorkingDirectory = '{}'; \
                  $Shortcut.Save()",
-                clean_title, target_exe.replace("'", "''"), install_path.replace("'", "''")
+                final_title.replace("'", "''"), target_exe.replace("'", "''"), install_path.replace("'", "''")
             );
             let _ = create_command("powershell")
                 .args(&["-NoProfile", "-Command", &shortcut_script])
@@ -1621,6 +1625,34 @@ fn open_folder_in_explorer(path: String) -> bool {
         .arg(&clean_path)
         .spawn();
     true
+}
+
+#[tauri::command]
+fn open_steam_uri(uri: String) -> bool {
+    if !uri.starts_with("steam://") {
+        return false;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if let Some((steam_dir, _)) = get_steam_registry_values() {
+            let steam_exe = std::path::Path::new(&steam_dir).join("steam.exe");
+            if steam_exe.exists() {
+                let _ = create_command(steam_exe.to_str().unwrap_or("steam"))
+                    .arg(&uri)
+                    .spawn();
+                return true;
+            }
+        }
+
+        let _ = create_command("cmd")
+            .args(&["/C", "start", "", &uri])
+            .spawn();
+        true
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
+    }
 }
 
 #[derive(serde::Serialize, Clone)]
@@ -2449,7 +2481,8 @@ pub fn run() {
             open_depotcache_folder,
             restart_steam,
             clear_game_cache,
-            resolve_remote_endpoint
+            resolve_remote_endpoint,
+            open_steam_uri
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

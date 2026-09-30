@@ -67,6 +67,9 @@ export interface OwnedGameItem {
   patch_download_url?: string;
   patch_exe_only?: boolean;
   patch_exe_filename?: string;
+  patch_shortcut_name?: string;
+  patch_launch_options_enabled?: boolean;
+  patch_launch_options_template?: string;
   patch_game_folder?: string;
   patch_extra_files?: Array<{ download_url: string; target_path: string }>;
   profile_sync_enabled?: boolean;
@@ -77,6 +80,45 @@ export interface OwnedGameItem {
   manifest_count?: number;
   lua_hash?: string;
   manifest_hash?: string;
+}
+
+export interface LaunchOptionModalState {
+  isOpen: boolean;
+  gameId: string;
+  gameTitle: string;
+  heroImage?: string;
+  command: string;
+}
+
+export function generateLaunchOptionCommand(installedPath: string, template: string): string {
+  let raw = template.trim();
+  if (!raw) return '';
+
+  const cleanInstallPath = (installedPath || '').replace(/[/\\]+$/, '');
+
+  // If template uses placeholder %GAME_PATH%
+  if (raw.includes('%GAME_PATH%')) {
+    let res = raw.replace(/%GAME_PATH%/g, cleanInstallPath);
+    if (!res.includes('%command%')) {
+      res += ' %command%';
+    }
+    return res;
+  }
+
+  // If template already has %command%
+  const hasCommandToken = raw.includes('%command%');
+  let cmdPart = hasCommandToken ? raw.replace('%command%', '').trim() : raw;
+
+  // Strip wrapping quotes from cmdPart if present
+  if (cmdPart.startsWith('"') && cmdPart.endsWith('"')) {
+    cmdPart = cmdPart.slice(1, -1).trim();
+  }
+
+  // Normalize leading slashes
+  cmdPart = cmdPart.replace(/^[/\\]+/, '');
+  
+  const fullTargetExe = `${cleanInstallPath}\\${cmdPart}`;
+  return `"${fullTargetExe}" %command%`;
 }
 
 export interface ModalState {
@@ -149,6 +191,10 @@ interface AppContextType {
   setIsLoadingSpecs: React.Dispatch<React.SetStateAction<boolean>>;
   modal: ModalState;
   setModal: React.Dispatch<React.SetStateAction<ModalState>>;
+  launchOptionModal: LaunchOptionModalState | null;
+  setLaunchOptionModal: React.Dispatch<React.SetStateAction<LaunchOptionModalState | null>>;
+  showLaunchOptionGuidance: (gameId: string, gameTitle: string, command: string, heroImage?: string) => void;
+  closeLaunchOptionModal: () => void;
   errorMsg: string | null;
   setErrorMsg: React.Dispatch<React.SetStateAction<string | null>>;
   successMsg: string | null;
@@ -344,6 +390,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     message: '',
     type: 'alert'
   });
+
+  const [launchOptionModal, setLaunchOptionModal] = useState<LaunchOptionModalState | null>(null);
+
+  const showLaunchOptionGuidance = (gameId: string, gameTitle: string, command: string, heroImage?: string) => {
+    setLaunchOptionModal({
+      isOpen: true,
+      gameId,
+      gameTitle,
+      command,
+      heroImage
+    });
+  };
+
+  const closeLaunchOptionModal = () => {
+    setLaunchOptionModal(null);
+  };
 
   // Option 1 & 2: Favorites State & Handlers
   const [favorites, setFavorites] = useState<string[]>(() => {
@@ -690,7 +752,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         };
         setUpdateInfo(info);
 
-        if (isNewer && opts?.forceModal) {
+        // Bypass mandatory update popup in development / local testing environments
+        const currentApiUrl = getApiBaseUrl().toLowerCase();
+        const isLocalHostOrDev = 
+          import.meta.env.DEV || 
+          currentApiUrl.includes('localhost') || 
+          currentApiUrl.includes('127.0.0.1') || 
+          localStorage.getItem('dev_bypass_update') === 'true';
+
+        if (isNewer && opts?.forceModal && !isLocalHostOrDev) {
           showMandatoryUpdateModal(serverVer, info.changelog, info.downloadUrl);
         } else if (opts?.manual) {
           if (isNewer) {
@@ -921,7 +991,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const handleRedeem = async (game: OwnedGameItem, playBtnText: string) => {
     if (playBtnText === 'เริ่มเล่นเกม') {
       try {
-        await openUrl(`steam://run/${game.game_id}`);
+        await invoke('open_steam_uri', { uri: `steam://run/${game.game_id}` });
       } catch (err) {
         console.error('Failed to open game via Steam:', err);
         await showAlert('เกิดข้อผิดพลาด', 'เกิดข้อผิดพลาดในการเปิดเกมผ่าน Steam', game.game_id);
@@ -1171,12 +1241,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           });
 
           const exeFilename = game.patch_exe_filename || `${game.game_id}.exe`;
-          await invoke<string>('install_patch', {
+          const effectiveTitle = (game.patch_shortcut_name && game.patch_shortcut_name.trim())
+            ? game.patch_shortcut_name.trim()
+            : game.title;
+
+          const installedPath = await invoke<string>('install_patch', {
             gameId: game.game_id,
             downloadUrl: game.patch_download_url || '',
             gameFolder: gameFolder,
             exeFilename: exeFilename,
-            title: game.title,
+            title: effectiveTitle,
             createShortcut: createShortcut,
             extraFiles: game.patch_extra_files || [],
             profileSyncEnabled: game.profile_sync_enabled ?? false,
@@ -1188,8 +1262,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           setActivePatchGame(null);
           setPatchProgress(null);
           
-          if (createShortcut) {
-            const shortcutName = `${game.title.replace(/[^a-zA-Z0-9 ]/g, '')}.lnk`;
+          if (game.patch_launch_options_enabled && game.patch_launch_options_template) {
+            const fullCmd = generateLaunchOptionCommand(installedPath || gameFolder, game.patch_launch_options_template);
+            showLaunchOptionGuidance(game.game_id, game.title, fullCmd, game.hero_image || game.header_image);
+          } else if (createShortcut) {
+            const cleanName = effectiveTitle.replace(/[\\/:*?"<>|]/g, '').trim() || game.game_id;
+            const shortcutName = `${cleanName}.lnk`;
             await showAlert(
               'สำเร็จ', 
               `ดำเนินการติดตั้งเสร็จสิ้น คุณสามารถกลับไปที่ Desktop และเริ่มเกม ${game.title} ผ่าน "${shortcutName}" ได้ทันที`,
@@ -1214,7 +1292,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     } else {
       const confirm = await showConfirm(
-        'เฉพาะ Patch',
+        'ติดตั้ง Patch',
         `เกมนี้ต้องมีการลง Patch ก่อนถึงจะเข้าเล่นได้ แต่ไม่ต้องห่วง คุณแค่ต้องลงเฉพาะเมื่อติดตั้งเกมเสร็จเท่านั้น\n\nต้องการให้ระบบเริ่มดาวน์โหลดและติดตั้ง Patch โดยอัตโนมัติเลยใช่หรือไม่?`,
         'เอาเลย',
         'ยกเลิก',
@@ -1238,7 +1316,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             setPatchProgress(payload);
           });
 
-          await invoke<string>('install_patch', {
+          const installedPath = await invoke<string>('install_patch', {
             gameId: game.game_id,
             downloadUrl: game.patch_download_url || '',
             gameFolder: gameFolder,
@@ -1254,11 +1332,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           setShowProgressModal(false);
           setActivePatchGame(null);
           setPatchProgress(null);
-          await showAlert(
-            'สำเร็จ',
-            `ดำเนินการติดตั้งเสร็จสิ้น คุณสามารถเข้าเล่นเกม ${game.title} ได้ทันที`,
-            game.game_id
-          );
+
+          if (game.patch_launch_options_enabled && game.patch_launch_options_template) {
+            const fullCmd = generateLaunchOptionCommand(installedPath || gameFolder, game.patch_launch_options_template);
+            showLaunchOptionGuidance(game.game_id, game.title, fullCmd, game.hero_image || game.header_image);
+          } else {
+            await showAlert(
+              'สำเร็จ',
+              `ดำเนินการติดตั้งเสร็จสิ้น คุณสามารถเข้าเล่นเกม ${game.title} ได้ทันที`,
+              game.game_id
+            );
+          }
         } catch (err) {
           console.error('Failed to install patch:', err);
           setShowProgressModal(false);
@@ -2177,6 +2261,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       systemSpecs, setSystemSpecs,
       isLoadingSpecs, setIsLoadingSpecs,
       modal, setModal,
+      launchOptionModal, setLaunchOptionModal,
+      showLaunchOptionGuidance,
+      closeLaunchOptionModal,
       errorMsg, setErrorMsg,
       successMsg, setSuccessMsg,
       slides, setSlides,

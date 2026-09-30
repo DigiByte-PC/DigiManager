@@ -202,7 +202,6 @@ export const LibraryTab: React.FC = () => {
                 setSortDropdownOpen(!sortDropdownOpen);
                 setDropdownOpen(false);
               }}
-              title="จัดเรียงลำดับเกม"
               className="px-3.5 py-2 bg-zinc-900 hover:bg-zinc-800 hover:text-white rounded-xl text-zinc-300 font-semibold text-xs flex items-center gap-1.5 transition-colors border border-zinc-800/60 shadow-sm"
             >
               <ArrowUpDown className="w-3.5 h-3.5 text-zinc-400" />

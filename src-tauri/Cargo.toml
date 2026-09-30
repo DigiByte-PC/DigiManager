@@ -1,6 +1,6 @@
 [package]
 name = "digimanager"
-version = "0.2.2"
+version = "0.2.5"
 description = "A DigiByte Library Manager"
 authors = ["DigiByte"]
 edition = "2021"

@@ -363,14 +363,10 @@ export const GlobalModal: React.FC = () => {
                   </p>
                 </div>
 
-                <Tooltip content={isMandatory ? 'ปิดโปรแกรม' : 'ปิด'} side="left">
+                <Tooltip content="ปิด" side="left">
                   <button
                     onClick={() => {
-                      if (isMandatory) {
-                        if (modal.onCancel) modal.onCancel();
-                      } else {
-                        closeModalWithTransition(modal.onCancel);
-                      }
+                      closeModalWithTransition();
                     }}
                     className="w-8 h-8 rounded-full flex items-center justify-center text-zinc-400 hover:text-white hover:bg-zinc-850 active:scale-95 transition-all cursor-pointer flex-shrink-0"
                   >

@@ -17,6 +17,7 @@ import { RedeemTab } from './components/RedeemTab';
 import { ProfileTab } from './components/ProfileTab';
 import { SettingsTab } from './components/SettingsTab';
 import { ProgressModal } from './components/ProgressModal';
+import { LaunchOptionModal } from './components/LaunchOptionModal';
 import { GlobalModal } from './components/GlobalModal';
 import { Tooltip } from './components/Tooltip';
 
@@ -315,7 +316,6 @@ function AppContent() {
                   type="button"
                   onClick={handleRetryConnect}
                   disabled={isRetryingConnect}
-                  title="ยังไม่ได้เชื่อมต่อ กำลังลองอีกครั้ง"
                   aria-label="ยังไม่ได้เชื่อมต่อ กำลังลองอีกครั้ง"
                   className="p-1 rounded hover:bg-zinc-800/60 text-rose-500 hover:text-rose-400 transition-colors flex items-center justify-center cursor-pointer mr-0.5 select-none"
                 >
@@ -381,6 +381,7 @@ function AppContent() {
 
       {/* OVERLAY MODALS */}
       <ProgressModal />
+      <LaunchOptionModal />
       <GlobalModal />
 
     </div>

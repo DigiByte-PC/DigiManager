@@ -90,7 +90,7 @@ export const GameCard: React.FC<GameCardProps> = ({ game, onOpenContextMenu }) =
   return (
     <div
       onContextMenu={handleContextMenuTrigger}
-      className={`group bg-[#121214]/90 rounded-2xl flex flex-col justify-between transition-all duration-300 cursor-pointer relative
+      className={`group select-none bg-[#121214]/90 rounded-2xl flex flex-col justify-between transition-all duration-300 cursor-pointer relative
         ${activeMenuGameId === game.game_id
           ? 'border border-zinc-800 bg-zinc-900/60 shadow-lg'
           : 'border border-transparent hover:border-zinc-800 hover:bg-zinc-900/60'
@@ -173,10 +173,10 @@ export const GameCard: React.FC<GameCardProps> = ({ game, onOpenContextMenu }) =
             )}
           </div>
 
-          <div className="space-y-1 font-sans">
+          <div className="space-y-1 font-sans select-none">
             <div className="flex items-center gap-1.5 text-[10px] text-zinc-450 font-medium select-none group/order">
               <span>ออเดอร์:</span>
-              <span className="select-all text-zinc-300 font-semibold">{game.order_id}</span>
+              <span className="text-zinc-300 font-semibold">{game.order_id}</span>
               <Tooltip content={copiedOrderId === game.order_id ? 'คัดลอกสำเร็จ' : 'คัดลอกรหัสออเดอร์'} side="top">
                 <button
                   onClick={(e) => handleCopyOrder(e, game.order_id)}

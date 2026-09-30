@@ -8,7 +8,7 @@
 import { invoke } from '@tauri-apps/api/core';
 
 // 1. Fallback URL ค่าเริ่มต้น (หากยังไม่เคยต่อเน็ตหรืออ่านจากคลาวด์ไม่ได้)
-export const DEFAULT_API_BASE_URL = 'https://sky-buffalo-investors-interpreted.trycloudflare.com/D/api';
+export const DEFAULT_API_BASE_URL = 'https://address-copyrighted-gulf-turns.trycloudflare.com/D/api';
 
 // 2. URL สำหรับชี้เป้า API จาก GitHub (Zero-Rebuild Dynamic Resolution)
 export const GITHUB_API_ENDPOINT = 'https://api.github.com/repos/TheDigiByte/DigiManager/contents/endpoint.json';
@@ -35,7 +35,7 @@ function getInitialApiBaseUrl(): string {
 export let API_BASE_URL = getInitialApiBaseUrl();
 
 // เวอร์ชันปัจจุบันของโปรแกรมเดสก์ท็อป DigiManager
-export const APP_VERSION = '0.2.4';
+export const APP_VERSION = '0.2.5';
 
 /**
  * ดึง API Base URL ที่กำลังใช้งานอยู่

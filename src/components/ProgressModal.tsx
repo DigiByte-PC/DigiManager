@@ -57,25 +57,33 @@ export const ProgressModal: React.FC = () => {
     }
   }
 
-  const rawHeroUrl = activePatchGame.game_id ? `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${activePatchGame.game_id}/library_hero.jpg` : null;
-  const heroUrl = rawHeroUrl ? `https://wsrv.nl/?url=${encodeURIComponent(rawHeroUrl)}&output=webp&q=75&w=800` : null;
+  const primaryHeroUrl = activePatchGame.hero_image || activePatchGame.header_image || (activePatchGame.game_id ? `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${activePatchGame.game_id}/library_hero.jpg` : null);
+  const fallbackHeaderUrl = activePatchGame.header_image || (activePatchGame.game_id ? `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${activePatchGame.game_id}/header.jpg` : null);
+
+  const heroUrl = primaryHeroUrl
+    ? (primaryHeroUrl.startsWith('http') && !primaryHeroUrl.includes('localhost') && !primaryHeroUrl.includes('127.0.0.1')
+        ? `https://wsrv.nl/?url=${encodeURIComponent(primaryHeroUrl)}&output=webp&q=75&w=800`
+        : primaryHeroUrl)
+    : null;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-xs animate-backdrop-in">
       <div className="bg-zinc-950 border border-zinc-800/80 rounded-2xl w-full max-w-md overflow-hidden shadow-2xl mx-4 animate-modal-in">
         
-        {rawHeroUrl && (
+        {primaryHeroUrl && (
           <div className="relative w-full aspect-[1920/620] overflow-hidden bg-zinc-900 border-b border-zinc-800/50">
             <img 
-              src={heroUrl!} 
-              alt="Game Hero Banner" 
+              src={heroUrl || primaryHeroUrl} 
+              alt={activePatchGame.title || "Game Hero Banner"} 
               className="w-full h-full object-cover select-none"
               onError={(e) => {
                 const img = e.target as HTMLImageElement;
-                if (img.src !== rawHeroUrl) {
-                  img.src = rawHeroUrl!;
-                } else {
-                  img.src = `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${activePatchGame.game_id}/header.jpg`;
+                if (primaryHeroUrl && img.src !== primaryHeroUrl) {
+                  img.src = primaryHeroUrl;
+                } else if (fallbackHeaderUrl && img.src !== fallbackHeaderUrl) {
+                  img.src = fallbackHeaderUrl;
+                } else if (activePatchGame.poster_image && img.src !== activePatchGame.poster_image) {
+                  img.src = activePatchGame.poster_image;
                 }
               }}
             />
@@ -96,7 +104,7 @@ export const ProgressModal: React.FC = () => {
             </h3>
             {activePatchGame.patch_exe_only && (
               <p className="text-[11px] text-zinc-400">
-                Shortcut บน Desktop: <span className="text-zinc-200 font-semibold">{activePatchGame.title.replace(/[^a-zA-Z0-9 ]/g, '')}.lnk</span>
+                Shortcut บน Desktop: <span className="text-zinc-200 font-semibold">{(((activePatchGame.patch_shortcut_name && activePatchGame.patch_shortcut_name.trim()) ? activePatchGame.patch_shortcut_name.trim() : activePatchGame.title).replace(/[\\/:*?"<>|]/g, '').trim() || activePatchGame.game_id)}.lnk</span>
               </p>
             )}
           </div>
