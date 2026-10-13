@@ -1,11 +1,42 @@
 import React from 'react';
-import { ArrowRight, History, Clock } from 'lucide-react';
+import { ArrowRight, History, Clock, Sun, SunMedium, Sunset, Moon } from 'lucide-react';
 import { useAppContext } from '../context/AppContext';
 import { GameCard } from './GameCard';
 import { GameContextMenu } from './GameContextMenu';
 
+const getTimeGreeting = () => {
+  const hour = new Date().getHours();
+  if (hour >= 5 && hour < 12) {
+    return {
+      text: 'สวัสดีตอนเช้า',
+      subtitle: 'เช้าๆ สดใสวันนี้ เริ่มต้นวันใหม่ด้วยเกมอะไรดี?',
+      icon: <Sun className="w-8 h-8 text-amber-400 shrink-0" strokeWidth={2.2} />
+    };
+  }
+  if (hour >= 12 && hour < 17) {
+    return {
+      text: 'สวัสดีตอนบ่าย',
+      subtitle: 'พักเบรกช่วงบ่ายเติมพลังหน่อยไหม บ่ายนี้อยากเล่นเกมอะไรดี?',
+      icon: <SunMedium className="w-8 h-8 text-amber-500 shrink-0" strokeWidth={2.2} />
+    };
+  }
+  if (hour >= 17 && hour < 21) {
+    return {
+      text: 'สวัสดีตอนเย็น',
+      subtitle: 'เหนื่อยมาทั้งวันได้เวลาผ่อนคลายแล้ว เย็นนี้จะลุยเกมไหนกันดี?',
+      icon: <Sunset className="w-8 h-8 text-orange-500 shrink-0" strokeWidth={2.2} />
+    };
+  }
+  return {
+    text: 'สวัสดีตอนค่ำ',
+    subtitle: 'บรรยากาศเงียบสงบยามค่ำคืน คืนนี้มีเกมในใจที่จะเล่นหรือยัง?',
+    icon: <Moon className="w-8 h-8 text-indigo-400 shrink-0" strokeWidth={2.2} />
+  };
+};
+
 export const HomeTab: React.FC = () => {
   const { user, ownedGames, setActiveTab, favorites, activeMenuGameId, setActiveMenuGameId, setMenuPosition } = useAppContext();
+  const greetingInfo = React.useMemo(() => getTimeGreeting(), []);
 
   React.useEffect(() => {
     const handleOutsideClick = () => {
@@ -36,12 +67,12 @@ export const HomeTab: React.FC = () => {
     <div className="space-y-8 font-sans pb-8">
       {/* Welcome Header */}
       <div className="flex flex-col gap-2">
-        <span className="text-xs text-zinc-550 font-bold tracking-widest uppercase">Dashboard</span>
-        <h2 className="text-3xl font-extrabold tracking-tight text-white">
-          ยินดีต้อนรับกลับมา, {user.name}!
+        <h2 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-white flex items-center gap-3">
+          {greetingInfo.icon}
+          <span>{greetingInfo.text} คุณ {user.name}!</span>
         </h2>
         <p className="text-zinc-400 text-sm">
-          เข้าถึงเกมของคุณ ดาวน์โหลด และเริ่มผจญภัยได้ทันทีผ่านตัวรันเกมส่วนตัว
+          {greetingInfo.subtitle}
         </p>
       </div>
 

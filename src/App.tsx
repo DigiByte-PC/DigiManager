@@ -19,6 +19,7 @@ import { SettingsTab } from './components/SettingsTab';
 import { ProgressModal } from './components/ProgressModal';
 import { LaunchOptionModal } from './components/LaunchOptionModal';
 import { GlobalModal } from './components/GlobalModal';
+import { PatchSetupModal } from './components/PatchSetupModal';
 import { Tooltip } from './components/Tooltip';
 
 const appWindow = getCurrentWindow();
@@ -383,6 +384,7 @@ function AppContent() {
       <ProgressModal />
       <LaunchOptionModal />
       <GlobalModal />
+      <PatchSetupModal />
 
     </div>
   );

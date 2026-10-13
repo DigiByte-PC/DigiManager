@@ -31,12 +31,19 @@ export const Tooltip: React.FC<TooltipProps> = ({
   const [isVisible, setIsVisible] = useState(false);
   const [isPositioned, setIsPositioned] = useState(false);
   const [coords, setCoords] = useState<{ top: number; left: number }>({ top: 0, left: 0 });
+  const [zIndex, setZIndex] = useState(40);
   const triggerRef = useRef<HTMLSpanElement>(null);
   const tooltipRef = useRef<HTMLDivElement>(null);
   const timerRef = useRef<number | null>(null);
 
   const calculatePosition = useCallback(() => {
     if (!triggerRef.current || !tooltipRef.current) return;
+
+    // Detect if trigger element is inside a modal or overlay
+    const insideModal = Boolean(
+      triggerRef.current.closest('[role="dialog"], .fixed, .z-50, [class*="z-50"]')
+    );
+    setZIndex(insideModal ? 100 : 40);
 
     // Detect if triggerRef wraps a single element child with its own bounding box (e.g. button, absolute/transformed element)
     const childEl = triggerRef.current.children.length === 1
@@ -127,14 +134,14 @@ export const Tooltip: React.FC<TooltipProps> = ({
     }, delay);
   };
 
-  const hide = () => {
+  const hide = useCallback(() => {
     if (timerRef.current) {
       clearTimeout(timerRef.current);
       timerRef.current = null;
     }
     setIsVisible(false);
     setIsPositioned(false);
-  };
+  }, []);
 
   useEffect(() => {
     if (isVisible) {
@@ -142,16 +149,33 @@ export const Tooltip: React.FC<TooltipProps> = ({
       const handleScrollOrResize = () => {
         calculatePosition();
       };
+      const handleGlobalPointerDown = () => {
+        hide();
+      };
+      const handleKeyDown = (e: KeyboardEvent) => {
+        if (e.key === 'Escape') hide();
+      };
+      const handleBlur = () => {
+        hide();
+      };
+
       window.addEventListener('resize', handleScrollOrResize, { passive: true });
       window.addEventListener('scroll', handleScrollOrResize, { passive: true, capture: true });
+      window.addEventListener('pointerdown', handleGlobalPointerDown, { capture: true });
+      window.addEventListener('keydown', handleKeyDown);
+      window.addEventListener('blur', handleBlur);
+
       return () => {
         window.removeEventListener('resize', handleScrollOrResize);
         window.removeEventListener('scroll', handleScrollOrResize, { capture: true });
+        window.removeEventListener('pointerdown', handleGlobalPointerDown, { capture: true });
+        window.removeEventListener('keydown', handleKeyDown);
+        window.removeEventListener('blur', handleBlur);
       };
     } else {
       setIsPositioned(false);
     }
-  }, [isVisible, calculatePosition]);
+  }, [isVisible, calculatePosition, hide]);
 
   useEffect(() => {
     return () => {
@@ -167,6 +191,8 @@ export const Tooltip: React.FC<TooltipProps> = ({
         onMouseLeave={hide}
         onFocus={show}
         onBlur={hide}
+        onClick={hide}
+        onPointerDown={hide}
         className={`inline-flex items-center ${containerClassName}`}
       >
         {children}
@@ -181,7 +207,7 @@ export const Tooltip: React.FC<TooltipProps> = ({
               position: 'fixed',
               top: `${coords.top}px`,
               left: `${coords.left}px`,
-              zIndex: 99999,
+              zIndex,
               visibility: isPositioned ? 'visible' : 'hidden',
             }}
             className={`pointer-events-none w-max max-w-[280px] bg-zinc-950/95 text-zinc-200 border border-zinc-800/90 rounded-lg px-3 py-1.5 text-[11px] font-normal leading-relaxed shadow-2xl shadow-black/80 backdrop-blur-md ${isPositioned ? 'animate-fade-slide-up' : ''} select-none break-words ${className}`}

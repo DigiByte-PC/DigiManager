@@ -1,5 +1,5 @@
 import React from 'react';
-import { Trash2, ShoppingBag, RotateCcw } from 'lucide-react';
+import { Trash2, ShoppingBag, RotateCcw, Wrench } from 'lucide-react';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { useAppContext } from '../context/AppContext';
 import { Tooltip } from './Tooltip';
@@ -16,7 +16,8 @@ export const GameContextMenu: React.FC = () => {
     favorites,
     toggleFavorite,
     handleRemoveFromSteam,
-    handleClearGameCache
+    handleClearGameCache,
+    openPatchSetupModal
   } = useAppContext();
 
   if (!user || !activeMenuGameId || !menuPosition) return null;
@@ -25,6 +26,13 @@ export const GameContextMenu: React.FC = () => {
   if (!game) return null;
 
   const hasLua = !!luaExistsMap[game.game_id];
+
+  const hasAnyPatch = !!(
+    game.patch_enabled ||
+    game.error54_fix_enabled ||
+    game.patch_exe_only ||
+    (game.patch_launch_options_enabled && game.patch_launch_options_template && game.patch_launch_options_template.trim())
+  );
 
   return (
     <div
@@ -39,6 +47,22 @@ export const GameContextMenu: React.FC = () => {
     >
       <div className="space-y-0.5 mb-1">
 
+        {/* Patch Setup Hub Modal */}
+        {hasAnyPatch && (
+          <button
+            onClick={(e) => {
+              e.stopPropagation();
+              setActiveMenuGameId(null);
+              setMenuPosition(null);
+              openPatchSetupModal(game);
+            }}
+            className="w-full flex items-center justify-start gap-2 px-2.5 py-1.5 rounded-lg text-left text-xs font-medium transition-colors hover:bg-emerald-500/10 hover:text-emerald-300 text-zinc-300 cursor-pointer"
+          >
+            <Wrench className="w-3.5 h-3.5 text-emerald-400" />
+            <span>เครื่องมือและส่วนเสริมเกม</span>
+          </button>
+        )}
+
         {/* Clear Game Cache */}
         <button
           onClick={(e) => {
@@ -52,7 +76,6 @@ export const GameContextMenu: React.FC = () => {
           <RotateCcw className="w-3.5 h-3.5 text-amber-400" />
           <span>ล้างแคชและรีเซ็ตเกม</span>
         </button>
-
 
         {/* Revoke / Remove Lua */}
         <Tooltip

@@ -1,6 +1,7 @@
-import React from 'react';
+import React, { useState, useEffect } from 'react';
 import { Wrench } from 'lucide-react';
 import { useAppContext } from '../context/AppContext';
+import { LoadingSpinner } from './LoadingSpinner';
 
 export const ProgressModal: React.FC = () => {
   const {
@@ -11,49 +12,62 @@ export const ProgressModal: React.FC = () => {
     handleCancelPatch
   } = useAppContext();
 
+  const [isHeroLoading, setIsHeroLoading] = useState(true);
+
+  useEffect(() => {
+    setIsHeroLoading(true);
+  }, [activePatchGame?.game_id]);
+
   if (!showProgressModal || !activePatchGame) return null;
 
   let displayMessage = 'กำลังเตรียมไฟล์...';
   let displayProgress = 0;
 
+  const isError54 = ['locating_game', 'downloading_tool', 'extracting_tool', 'unpacking_drm', 'swapping_files'].includes(patchProgress?.status || '');
+
   if (patchProgress) {
     const status = patchProgress.status;
     
-    // 1. Calculate overall download and extraction progress dynamically across all download files
-    const hasMain = activePatchGame.patch_download_url ? 1 : 0;
-    const extrasCount = activePatchGame.patch_extra_files?.length || 0;
-    const totalDownloads = hasMain + extrasCount;
-    
-    let fileProgress = 0;
-    if (totalDownloads > 0) {
-      const currentPct = status === 'downloading' 
-        ? patchProgress.progress * 0.8 
-        : (status === 'extracting' || status === 'copying' || status === 'copying_extra' || status === 'shortcut' || status === 'success' ? 100 : 0);
+    if (isError54) {
+      displayMessage = patchProgress.message || 'กำลังดำเนินการ...';
+      displayProgress = patchProgress.progress || 0;
+    } else {
+      // 1. Calculate overall download and extraction progress dynamically across all download files
+      const hasMain = activePatchGame.patch_download_url ? 1 : 0;
+      const extrasCount = activePatchGame.patch_extra_files?.length || 0;
+      const totalDownloads = hasMain + extrasCount;
       
-      fileProgress = Math.min(100, Math.max(0, ((currentDlIndex * 100) + currentPct) / totalDownloads));
-    }
+      let fileProgress = 0;
+      if (totalDownloads > 0) {
+        const currentPct = status === 'downloading' 
+          ? patchProgress.progress * 0.8 
+          : (status === 'extracting' || status === 'copying' || status === 'copying_extra' || status === 'shortcut' || status === 'success' ? 100 : 0);
+        
+        fileProgress = Math.min(100, Math.max(0, ((currentDlIndex * 100) + currentPct) / totalDownloads));
+      }
 
-    // 2. Map status to displayMessage and displayProgress dynamically
-    if (status === 'preparing' || status === 'downloading' || status === 'extracting' || status === 'extra_downloading') {
-      displayMessage = 'กำลังเตรียมไฟล์...';
-      if (status === 'preparing') {
-        displayProgress = 2;
-      } else {
-        displayProgress = Math.round(2 + (fileProgress * 0.83)); // Scales overall progress from 2% to 85%
+      // 2. Map status to displayMessage and displayProgress dynamically
+      if (status === 'preparing' || status === 'downloading' || status === 'extracting' || status === 'extra_downloading') {
+        displayMessage = 'กำลังเตรียมไฟล์...';
+        if (status === 'preparing') {
+          displayProgress = 2;
+        } else {
+          displayProgress = Math.round(2 + (fileProgress * 0.83)); // Scales overall progress from 2% to 85%
+        }
+      } else if (status === 'copying' || status === 'copying_extra') {
+        displayMessage = 'กำลัง Patch เกม...';
+        if (status === 'copying') {
+          displayProgress = 90;
+        } else {
+          displayProgress = 95;
+        }
+      } else if (status === 'shortcut') {
+        displayMessage = 'กำลังสร้าง Shortcut บน Desktop ของคุณ...';
+        displayProgress = 98;
+      } else if (status === 'success') {
+        displayMessage = 'เสร็จสิ้นการติดตั้ง';
+        displayProgress = 100;
       }
-    } else if (status === 'copying' || status === 'copying_extra') {
-      displayMessage = 'กำลัง Patch เกม...';
-      if (status === 'copying') {
-        displayProgress = 90;
-      } else {
-        displayProgress = 95;
-      }
-    } else if (status === 'shortcut') {
-      displayMessage = 'กำลังสร้าง Shortcut บน Desktop ของคุณ...';
-      displayProgress = 98;
-    } else if (status === 'success') {
-      displayMessage = 'เสร็จสิ้นการติดตั้ง';
-      displayProgress = 100;
     }
   }
 
@@ -72,10 +86,16 @@ export const ProgressModal: React.FC = () => {
         
         {primaryHeroUrl && (
           <div className="relative w-full aspect-[1920/620] overflow-hidden bg-zinc-900 border-b border-zinc-800/50">
+            {isHeroLoading && (
+              <div className="absolute inset-0 flex items-center justify-center bg-zinc-900 z-10">
+                <LoadingSpinner className="w-8 h-8 text-zinc-500" />
+              </div>
+            )}
             <img 
               src={heroUrl || primaryHeroUrl} 
               alt={activePatchGame.title || "Game Hero Banner"} 
-              className="w-full h-full object-cover select-none"
+              className={`w-full h-full object-cover select-none transition-opacity duration-300 ${isHeroLoading ? 'opacity-0' : 'opacity-100'}`}
+              onLoad={() => setIsHeroLoading(false)}
               onError={(e) => {
                 const img = e.target as HTMLImageElement;
                 if (primaryHeroUrl && img.src !== primaryHeroUrl) {
@@ -84,11 +104,13 @@ export const ProgressModal: React.FC = () => {
                   img.src = fallbackHeaderUrl;
                 } else if (activePatchGame.poster_image && img.src !== activePatchGame.poster_image) {
                   img.src = activePatchGame.poster_image;
+                } else {
+                  setIsHeroLoading(false);
                 }
               }}
             />
             <div className="absolute inset-0 bg-gradient-to-br from-black/85 via-black/20 to-transparent pointer-events-none" />
-            <div className="absolute top-4 left-4 flex items-center justify-center drop-shadow-[0_2px_4px_rgba(0,0,0,0.9)] text-white">
+            <div className="absolute top-4 left-4 flex items-center justify-center drop-shadow-[0_2px_4px_rgba(0,0,0,0.9)] text-white z-20">
               <Wrench className="w-5 h-5" />
             </div>
           </div>
@@ -96,8 +118,13 @@ export const ProgressModal: React.FC = () => {
 
         <div className="p-6 space-y-4">
           <div className="space-y-1.5 font-sans">
-            <span className="text-[10px] text-zinc-500 font-bold uppercase tracking-wider block">
-              กำลังติดตั้ง Patch
+            <span className="text-[10px] text-zinc-500 font-bold uppercase tracking-wider flex items-center gap-1.5">
+              <span>{isError54 ? 'กำลังแก้ไข Error 54' : 'กำลังติดตั้ง Patch'}</span>
+              {isError54 && (
+                <span className="px-1.5 py-0.2 rounded bg-amber-500/20 text-amber-400 border border-amber-500/30 text-[9px] font-bold">
+                  Beta
+                </span>
+              )}
             </span>
             <h3 className="text-sm font-bold text-white truncate">
               {activePatchGame.title}

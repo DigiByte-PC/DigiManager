@@ -75,6 +75,8 @@ export interface OwnedGameItem {
   profile_sync_enabled?: boolean;
   profile_sync_file?: string;
   profile_sync_key?: string;
+  error54_fix_enabled?: boolean;
+  error54_exe_path?: string;
   manifest_enabled?: boolean;
   has_manifests?: boolean;
   manifest_count?: number;
@@ -275,6 +277,7 @@ interface AppContextType {
   handleRedeem: (game: OwnedGameItem, playBtnText: string) => Promise<void>;
   handleCancelPatch: () => Promise<void>;
   handlePatchClick: (game: OwnedGameItem) => Promise<void>;
+  handleFixError54: (game: OwnedGameItem) => Promise<void>;
   handleRedeemOrderKey: (e: React.FormEvent) => Promise<void>;
   handleConfirmRedeem: () => Promise<void>;
   handleCancelRedeem: () => void;
@@ -282,6 +285,7 @@ interface AppContextType {
   handleCheckUpdate: (game: OwnedGameItem) => Promise<void>;
   handleRemoveFromSteam: (game: OwnedGameItem) => Promise<void>;
   handleClearGameCache: (game: OwnedGameItem) => Promise<void>;
+  handleCreateShortcut: (game: OwnedGameItem) => Promise<void>;
   handleSyncManifests: (game: OwnedGameItem, silent?: boolean, onProgress?: (percent: number) => void) => Promise<{ success: boolean; count: number }>;
   handleOpenDepotcacheFolder: () => Promise<void>;
   fetchSystemStatusAndConfig: (silent?: boolean) => Promise<void>;
@@ -296,6 +300,11 @@ interface AppContextType {
   toggleFavorite: (gameId: string) => void;
   redeemingOrderId: string | null;
   redeemProgressMap: Record<string, number>;
+  patchSetupGame: OwnedGameItem | null;
+  patchSetupInstalled: boolean | null;
+  setPatchSetupGame: React.Dispatch<React.SetStateAction<OwnedGameItem | null>>;
+  openPatchSetupModal: (game: OwnedGameItem) => Promise<void>;
+  closePatchSetupModal: () => void;
 }
 
 const AppContext = createContext<AppContextType | undefined>(undefined);
@@ -338,6 +347,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [patchProgress, setPatchProgress] = useState<{ status: string; progress: number; message: string } | null>(null);
   const [activePatchGame, setActivePatchGame] = useState<OwnedGameItem | null>(null);
   const [currentDlIndex, setCurrentDlIndex] = useState(0);
+  const [patchSetupGame, setPatchSetupGame] = useState<OwnedGameItem | null>(null);
+  const [patchSetupInstalled, setPatchSetupInstalled] = useState<boolean | null>(null);
+
+  const openPatchSetupModal = async (game: OwnedGameItem) => {
+    try {
+      const installed = await invoke<boolean>('check_game_installed', { gameId: game.game_id });
+      setPatchSetupInstalled(installed);
+      setPatchSetupGame(game);
+    } catch (err) {
+      console.error('Failed to check game install status:', err);
+      setPatchSetupInstalled(true);
+      setPatchSetupGame(game);
+    }
+  };
+
+  const closePatchSetupModal = () => {
+    setPatchSetupGame(null);
+    setPatchSetupInstalled(null);
+  };
 
   // System One-Click Patch States
   const [systemStatus, setSystemStatus] = useState<SystemPatchStatus | null>(null);
@@ -1356,6 +1384,56 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
+  const handleFixError54 = async (game: OwnedGameItem) => {
+    const confirm = await showConfirm(
+      'แก้ไข Error 54 (Beta)',
+      `ระบบจะทำการตรวจสอบและปลดล็อก Steam DRM บนไฟล์เข้าเกม (.exe) ของเกม [${game.title}] เพื่อแก้ไขปัญหา Error 54 เมื่อเปิดเกม\n\nระบบจะทำการสำรองไฟล์ต้นฉบับไว้เป็น .bak ให้อัตโนมัติ ต้องการดำเนินการเลยหรือไม่?`,
+      'เริ่มแก้ไขเลย',
+      'ยกเลิก',
+      game.game_id,
+      game.hero_image || game.header_image
+    );
+
+    if (!confirm) return;
+
+    setActivePatchGame(game);
+    setCurrentDlIndex(0);
+    setPatchProgress({
+      status: 'locating_game',
+      progress: 10,
+      message: 'กำลังตรวจสอบไฟล์...'
+    });
+    setShowProgressModal(true);
+
+    let unlisten: (() => void) | null = null;
+    try {
+      unlisten = await listen<{ status: string; progress: number; message: string }>('error54-progress', (event) => {
+        setPatchProgress(event.payload);
+      });
+
+      const result = await invoke<string>('fix_game_error54', {
+        gameId: game.game_id,
+        gameFolder: game.patch_game_folder || '',
+        exePath: game.error54_exe_path || null,
+        toolUrl: null
+      });
+
+      setShowProgressModal(false);
+      setActivePatchGame(null);
+      setPatchProgress(null);
+
+      await showAlert('แก้ไข Error 54', result, game.game_id, game.hero_image || game.header_image);
+    } catch (err: any) {
+      console.error('Failed to fix Error 54:', err);
+      setShowProgressModal(false);
+      setActivePatchGame(null);
+      setPatchProgress(null);
+      await showAlert('การแก้ไข Error 54 ไม่สำเร็จ', String(err?.message || err), game.game_id, game.hero_image || game.header_image);
+    } finally {
+      if (unlisten) unlisten();
+    }
+  };
+
   const handleRedeemOrderKey = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleanKey = redeemKey.trim();
@@ -1749,6 +1827,41 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setRedeemingOrderId(null);
       setIsLoadingGames(false);
       await showAlert('ข้อผิดพลาด', `ไม่สามารถล้างแคชเกมได้: ${err?.message || err}`, game.game_id, game.hero_image);
+    }
+  };
+
+  const handleCreateShortcut = async (game: OwnedGameItem) => {
+    try {
+      const exeFilename = game.patch_exe_filename || `${game.game_id}.exe`;
+      const effectiveTitle = (game.patch_shortcut_name && game.patch_shortcut_name.trim())
+        ? game.patch_shortcut_name.trim()
+        : game.title;
+
+      const success = await invoke<boolean>('create_desktop_shortcut', {
+        gameId: game.game_id,
+        exeFilename: exeFilename,
+        title: effectiveTitle
+      });
+
+      if (success) {
+        const cleanName = effectiveTitle.replace(/[\\/:*?"<>|]/g, '').trim() || game.game_id;
+        await showAlert(
+          'สร้าง Shortcut สำเร็จ',
+          `สร้าง Shortcut "${cleanName}.lnk" บน Desktop ของคุณเรียบร้อยแล้ว`,
+          game.game_id,
+          game.hero_image || game.header_image
+        );
+      } else {
+        await showAlert(
+          'สร้าง Shortcut ไม่สำเร็จ',
+          `ไม่พบโฟลเดอร์หรือไฟล์สำหรับรันเกมในเครื่อง กรุณาตรวจสอบว่าได้ลงเกมและ Patch เรียบร้อยแล้ว`,
+          game.game_id,
+          game.hero_image || game.header_image
+        );
+      }
+    } catch (err) {
+      console.error('Failed to create shortcut:', err);
+      await showAlert('ข้อผิดพลาด', String(err), game.game_id);
     }
   };
 
@@ -2316,6 +2429,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       handleRedeem,
       handleCancelPatch,
       handlePatchClick,
+      handleFixError54,
       handleRedeemOrderKey,
       handleConfirmRedeem,
       handleCancelRedeem,
@@ -2323,6 +2437,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       handleCheckUpdate,
       handleRemoveFromSteam,
       handleClearGameCache,
+      handleCreateShortcut,
       handleSyncManifests,
       handleOpenDepotcacheFolder,
       fetchSystemStatusAndConfig,
@@ -2330,7 +2445,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       handleStartSystemPatch,
       handleUninstallSystemPatch,
       handleLoginSubmit,
-      handleRegisterSubmit
+      handleRegisterSubmit,
+      patchSetupGame,
+      patchSetupInstalled,
+      setPatchSetupGame,
+      openPatchSetupModal,
+      closePatchSetupModal
     }}>
       {children}
     </AppContext.Provider>

@@ -17,7 +17,7 @@ export const GameCard: React.FC<GameCardProps> = ({ game, onOpenContextMenu }) =
     redeemingOrderId,
     redeemProgressMap,
     handleRedeem,
-    handlePatchClick,
+    openPatchSetupModal,
     activeMenuGameId,
     setActiveMenuGameId,
     setMenuPosition,
@@ -29,6 +29,12 @@ export const GameCard: React.FC<GameCardProps> = ({ game, onOpenContextMenu }) =
   const isRedeemed = !!game.redeemed_by && game.redeemed_by.trim() !== '' && game.redeemed_by.trim() !== '-';
   const hasLua = luaExistsMap[game.game_id];
   const isFav = favorites.includes(game.order_id);
+  const hasAnyPatch = !!(
+    game.patch_enabled ||
+    game.error54_fix_enabled ||
+    game.patch_exe_only ||
+    (game.patch_launch_options_enabled && game.patch_launch_options_template && game.patch_launch_options_template.trim())
+  );
 
   let btnText = 'รีดีม';
   let btnDisabled = false;
@@ -247,16 +253,16 @@ export const GameCard: React.FC<GameCardProps> = ({ game, onOpenContextMenu }) =
             <span>{btnText}</span>
           )}
         </button>
-        {game.patch_enabled && (
-          <Tooltip content="ติดตั้ง Patch" side="top">
+        {hasAnyPatch && (
+          <Tooltip content="เครื่องมือและส่วนเสริมเกม (Patch Setup)" side="top">
             <button
               onClick={(e) => {
                 e.stopPropagation();
-                handlePatchClick(game);
+                openPatchSetupModal(game);
               }}
-              className="p-2 aspect-square bg-zinc-900 hover:bg-zinc-800 hover:text-white active:scale-98 text-zinc-300 rounded-lg transition-colors border border-zinc-800 flex items-center justify-center relative"
+              className="p-2 aspect-square bg-zinc-900 hover:bg-zinc-800 hover:text-white active:scale-98 text-zinc-300 rounded-lg transition-colors border border-zinc-800 flex items-center justify-center relative group/wrench cursor-pointer"
             >
-              <Wrench className="w-4 h-4" />
+              <Wrench className="w-4 h-4 group-hover/wrench:rotate-12 transition-transform" />
             </button>
           </Tooltip>
         )}
