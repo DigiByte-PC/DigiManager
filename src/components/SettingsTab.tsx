@@ -27,8 +27,10 @@ export const SettingsTab: React.FC = () => {
     updateError,
     setUpdateError,
     handleDownloadAppUpdate,
-    checkAppUpdateGlobal
+    checkAppUpdateGlobal,
+    isDevNoUpdate
   } = useAppContext();
+
 
   // Start with Windows setting (default to true for first-time users)
   const [startOnBoot, setStartOnBoot] = useState<boolean>(true);
@@ -301,9 +303,17 @@ export const SettingsTab: React.FC = () => {
                       เวอร์ชั่น {APP_VERSION} → {updateInfo.latestVersion}
                     </span>
                   ) : (
-                    <span>เวอร์ชั่นปัจจุบันของคุณ: {APP_VERSION}</span>
+                    <span className="flex items-center gap-2">
+                      <span>เวอร์ชั่นปัจจุบันของคุณ: {APP_VERSION}</span>
+                      {isDevNoUpdate && (
+                        <span className="px-1.5 py-0.5 text-[10px] bg-amber-500/10 text-amber-400 border border-amber-500/20 rounded font-medium">
+                          ปิดการอัปเดตอัตโนมัติ (--dev_noupdate)
+                        </span>
+                      )}
+                    </span>
                   )}
                 </p>
+
               </div>
 
               {/* Right Side: Circular Spinner if updating or checking, or Clean Floating Icon Buttons if idle */}

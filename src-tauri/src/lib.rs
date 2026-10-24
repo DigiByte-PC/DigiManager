@@ -1342,6 +1342,28 @@ fn remove_ntfs_junction(_link: &std::path::Path) -> Result<(), String> {
     Ok(())
 }
 
+static IS_PATCH_CANCELLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_patch_cancelled(cancelled: bool) {
+    IS_PATCH_CANCELLED.store(cancelled, std::sync::atomic::Ordering::SeqCst);
+}
+
+pub fn is_patch_cancelled() -> bool {
+    IS_PATCH_CANCELLED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+fn link_or_copy_file(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {
+    if dst.exists() {
+        return Ok(());
+    }
+    // 1. Try instant NTFS Hardlink (0 bytes, instant disk pointer on the same volume)
+    if std::fs::hard_link(src, dst).is_ok() {
+        return Ok(());
+    }
+    // 2. Fallback to copy if hardlink is not supported (e.g. cross-volume boundary)
+    copy_file_with_retry(src, dst, 3, 100).map(|_| ())
+}
+
 fn setup_isolated_game_workspace(
     install_path: &str,
     isolated_folder_name: &str,
@@ -1373,6 +1395,9 @@ fn setup_isolated_game_workspace(
     // Iterate through items in original install_path
     if let Ok(entries) = std::fs::read_dir(original_path) {
         for entry in entries.flatten() {
+            if is_patch_cancelled() {
+                return Err("การสร้างพื้นที่จำลองถูกยกเลิกโดยผู้ใช้".to_string());
+            }
             let entry_path = entry.path();
             let file_name = match entry_path.file_name() {
                 Some(n) => n.to_string_lossy().to_string(),
@@ -1401,6 +1426,9 @@ fn setup_isolated_game_workspace(
                     }
                     if let Ok(sub_entries) = std::fs::read_dir(&entry_path) {
                         for sub_entry in sub_entries.flatten() {
+                            if is_patch_cancelled() {
+                                return Err("การสร้างพื้นที่จำลองถูกยกเลิกโดยผู้ใช้".to_string());
+                            }
                             let sub_path = sub_entry.path();
                             let sub_name = match sub_path.file_name() {
                                 Some(sn) => sn.to_string_lossy().to_string(),
@@ -1421,7 +1449,7 @@ fn setup_isolated_game_workspace(
                                     created_junctions.push(sub_dest.to_string_lossy().to_string());
                                 }
                             } else if sub_path.is_file() && !sub_touched {
-                                let _ = std::fs::copy(&sub_path, &sub_dest);
+                                let _ = link_or_copy_file(&sub_path, &sub_dest);
                             }
                         }
                     }
@@ -1437,9 +1465,9 @@ fn setup_isolated_game_workspace(
                     }
                 }
             } else if entry_path.is_file() {
-                // Top-level file: copy to isolated folder if not already exists
+                // Top-level file: hardlink to isolated folder if not already exists (instant, 0 bytes)
                 if !dest_item_path.exists() {
-                    let _ = std::fs::copy(&entry_path, &dest_item_path);
+                    let _ = link_or_copy_file(&entry_path, &dest_item_path);
                 }
             }
         }
@@ -1745,13 +1773,26 @@ fn create_desktop_shortcut(
 
 #[tauri::command]
 fn cancel_patch(state: tauri::State<'_, ActiveProcessState>) -> bool {
+    set_patch_cancelled(true);
     let mut lock = state.child.lock().unwrap();
     if let Some(mut child) = lock.take() {
         let _ = child.kill();
-        true
-    } else {
-        false
     }
+    true
+}
+
+#[tauri::command]
+fn is_dev_no_update() -> bool {
+    let args: Vec<String> = std::env::args().collect();
+    args.iter().any(|arg| {
+        let lower = arg.trim().to_lowercase();
+        lower == "--dev_noupdate"
+            || lower == "--dev-noupdate"
+            || lower == "--no-update"
+            || lower == "--noupdate"
+            || lower == "-dev_noupdate"
+            || lower == "-noupdate"
+    })
 }
 
 fn copy_file_with_retry(src: &std::path::Path, dst: &std::path::Path, max_retries: u32, delay_ms: u64) -> std::io::Result<u64> {
@@ -1778,8 +1819,14 @@ fn copy_file_with_retry(src: &std::path::Path, dst: &std::path::Path, max_retrie
 }
 
 fn copy_dir_all(src: impl AsRef<std::path::Path>, dst: impl AsRef<std::path::Path>) -> std::io::Result<()> {
+    if is_patch_cancelled() {
+        return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "Cancelled by user"));
+    }
     std::fs::create_dir_all(&dst)?;
     for entry in std::fs::read_dir(src)? {
+        if is_patch_cancelled() {
+            return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "Cancelled by user"));
+        }
         let entry = entry?;
         let ty = entry.file_type()?;
         let target_path = dst.as_ref().join(entry.file_name());
@@ -1838,6 +1885,9 @@ where
     let mut downloaded = 0;
     
     loop {
+        if is_patch_cancelled() {
+            return Err("การดาวน์โหลดถูกยกเลิกโดยผู้ใช้".to_string());
+        }
         let limit = response.read(&mut temp_buf)
             .map_err(|e| format!("Failed to read download stream: {}", e))?;
         if limit == 0 {
@@ -1870,6 +1920,9 @@ fn extract_zip(zip_bytes: &[u8], dest_dir: &std::path::Path) -> Result<(), Strin
         .map_err(|e| format!("Failed to create destination folder: {}", e))?;
         
     for i in 0..archive.len() {
+        if is_patch_cancelled() {
+            return Err("การแตกไฟล์ถูกยกเลิกโดยผู้ใช้".to_string());
+        }
         let mut file = archive.by_index(i)
             .map_err(|e| format!("Failed to read zip item: {}", e))?;
         let outpath = match file.enclosed_name() {
@@ -1913,6 +1966,7 @@ async fn install_patch(
     isolate_folder: Option<bool>,
     isolated_folder_name: Option<String>,
 ) -> Result<String, String> {
+    set_patch_cancelled(false);
     let install_path = match get_game_install_path(&game_id, &game_folder, &exe_filename) {
         Some(path) => path,
         None => return Err(format!("ไม่พบโฟลเดอร์ติดตั้งของเกม [{}] กรุณาติดตั้งเกมจาก Steam ก่อนทำการติดตั้ง Patch", title)),
@@ -3797,6 +3851,7 @@ pub fn run() {
             hide_window,
             get_system_specs,
             update_app_executable,
+            is_dev_no_update,
             exit_app,
             get_depotcache_path,
             write_manifest_file,

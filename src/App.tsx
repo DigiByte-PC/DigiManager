@@ -45,8 +45,10 @@ function AppContent() {
     checkAppUpdateGlobal,
     isStoreConnected,
     setIsStoreConnected,
-    setIsDbConnected
+    setIsDbConnected,
+    isDevNoUpdate
   } = useAppContext();
+
 
   const [isRetryingConnect, setIsRetryingConnect] = useState(false);
 
@@ -184,6 +186,7 @@ function AppContent() {
   useEffect(() => {
     let lastChecked = 0;
     const pollUpdate = () => {
+      if (isDevNoUpdate) return;
       const now = Date.now();
       if (now - lastChecked < 60000) return;
       lastChecked = now;
@@ -201,7 +204,8 @@ function AppContent() {
       clearInterval(interval);
       window.removeEventListener('focus', handleFocus);
     };
-  }, []);
+  }, [isDevNoUpdate]);
+
 
   // 5. Silent periodic heartbeat to monitor store server connectivity & auto-reconnect
   useEffect(() => {
@@ -296,7 +300,13 @@ function AppContent() {
           <div className="text-xs text-zinc-500 font-medium flex items-center gap-2 font-sans">
             <span className="text-zinc-400 font-medium">DigiManager Hub</span>
             <span className="text-[11px] text-zinc-600 font-normal tracking-wide">v{APP_VERSION}</span>
+            {isDevNoUpdate && (
+              <span className="px-1.5 py-0.5 text-[10px] bg-amber-500/10 text-amber-400 border border-amber-500/20 rounded font-medium tracking-wide">
+                --dev_noupdate
+              </span>
+            )}
             <svg
+
               xmlns="http://www.w3.org/2000/svg"
               className={`w-3.5 h-3.5 text-zinc-400 transition-all duration-300 transform ${
                 isSyncing ? 'opacity-100 scale-100 animate-spin' : 'opacity-0 scale-75 pointer-events-none'

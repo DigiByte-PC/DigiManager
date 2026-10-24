@@ -274,6 +274,8 @@ interface AppContextType {
   handleDownloadAppUpdate: (url?: string) => Promise<void>;
   showMandatoryUpdateModal: (version: string, changelog: string, downloadUrl: string) => void;
   checkAppUpdateGlobal: (opts?: { manual?: boolean; forceModal?: boolean }) => Promise<any>;
+  isDevNoUpdate: boolean;
+
 
 
   // Handlers
@@ -428,6 +430,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [updateProgressPct, setUpdateProgressPct] = useState(0);
   const [updateStatusMsg, setUpdateStatusMsg] = useState('');
   const [updateError, setUpdateError] = useState<string | null>(null);
+  const [isDevNoUpdate, setIsDevNoUpdate] = useState<boolean>(false);
+
+  useEffect(() => {
+    invoke<boolean>('is_dev_no_update')
+      .then((val) => {
+        if (val) {
+          setIsDevNoUpdate(true);
+        }
+      })
+      .catch(() => {});
+  }, []);
 
 
   // Modal State
@@ -795,6 +808,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const checkAppUpdateGlobal = async (opts?: { manual?: boolean; forceModal?: boolean }) => {
     try {
+      let devNoUpdateActive = isDevNoUpdate;
+      if (!devNoUpdateActive) {
+        try {
+          devNoUpdateActive = await invoke<boolean>('is_dev_no_update');
+          if (devNoUpdateActive) {
+            setIsDevNoUpdate(true);
+          }
+        } catch {}
+      }
+
       const res = await fetch(`${getApiBaseUrl()}/digimanager_settings.php`, {
         headers: { 'ngrok-skip-browser-warning': 'true' }
       });
@@ -807,13 +830,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const nowTime = new Date().toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' });
         
         const info = {
-          hasUpdate: isNewer,
+          hasUpdate: devNoUpdateActive ? false : isNewer,
           latestVersion: serverVer,
           downloadUrl: data.data.app_url || '',
           changelog: data.data.app_changelog || 'ปรับปรุงประสิทธิภาพและความเสถียรของระบบ',
           checkedAt: nowTime
         };
         setUpdateInfo(info);
+
+        if (devNoUpdateActive) {
+          if (opts?.manual) {
+            (window as any).showToast('โหมดเดฟ (--dev_noupdate)', `ระบบปิดการอัปเดตอัตโนมัติอยู่ (เซิร์ฟเวอร์คือ v${serverVer})`, 'info');
+          }
+          return info;
+        }
 
         // Bypass mandatory update popup in development / local testing environments
         const currentApiUrl = getApiBaseUrl().toLowerCase();
@@ -1345,7 +1375,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             : game.title;
 
           const installedPath = await invoke<string>('install_patch', {
-            gameId: game.game_id,
+            gameId: game.steam_parent_id || game.game_id,
             downloadUrl: game.patch_download_url || '',
             gameFolder: gameFolder,
             exeFilename: exeFilename,
@@ -1419,7 +1449,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           });
 
           const installedPath = await invoke<string>('install_patch', {
-            gameId: game.game_id,
+            gameId: game.steam_parent_id || game.game_id,
             downloadUrl: game.patch_download_url || '',
             gameFolder: gameFolder,
             exeFilename: '',
@@ -1555,9 +1585,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setPatchProgress(event.payload);
       });
 
+      const isIsolated = !!game.patch_isolate_folder;
+      const isolatedFolder = game.patch_isolated_folder_name?.trim() || `${game.title} (Isolated)`;
+      const targetFolder = isIsolated ? isolatedFolder : (game.patch_game_folder || '');
+
       const result = await invoke<string>('fix_game_error54', {
-        gameId: game.game_id,
-        gameFolder: game.patch_game_folder || '',
+        gameId: game.steam_parent_id || game.game_id,
+        gameFolder: targetFolder,
         exePath: game.error54_exe_path || null,
         exePaths: game.error54_exe_paths && game.error54_exe_paths.length > 0 ? game.error54_exe_paths : null,
         toolUrl: null
@@ -2029,11 +2063,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ? game.patch_shortcut_name.trim()
         : game.title;
 
+      const isIsolated = !!game.patch_isolate_folder;
+      const isolatedFolder = game.patch_isolated_folder_name?.trim() || `${effectiveTitle} (Isolated)`;
+      const targetFolder = isIsolated ? isolatedFolder : (game.patch_game_folder || null);
+
       const success = await invoke<boolean>('create_desktop_shortcut', {
         gameId: game.steam_parent_id || game.game_id,
         exeFilename: exeFilename,
         title: effectiveTitle,
-        gameFolder: game.patch_game_folder || null,
+        gameFolder: targetFolder,
         iconFilename: game.patch_icon_filename || null
       });
 
@@ -2628,6 +2666,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       handleDownloadAppUpdate,
       showMandatoryUpdateModal,
       checkAppUpdateGlobal,
+      isDevNoUpdate,
 
 
       closeModalWithTransition,

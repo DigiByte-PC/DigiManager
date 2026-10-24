@@ -9,8 +9,7 @@ import {
   Wrench,
   Loader2, 
   Sparkles, 
-  AlertCircle,
-  Trash2
+  AlertCircle
 } from 'lucide-react';
 import { useAppContext } from '../context/AppContext';
 import { invoke } from '@tauri-apps/api/core';
@@ -135,8 +134,7 @@ export const PatchSetupModal: React.FC = () => {
     patchSetupInstalled,
     closePatchSetupModal,
     showToast,
-    showLaunchOptionGuidance,
-    handleUninstallGamePatch
+    showLaunchOptionGuidance
   } = useAppContext();
 
   // Step progress states
@@ -193,6 +191,7 @@ export const PatchSetupModal: React.FC = () => {
         cancelTimerRef.current = null;
       }
       setConfirmCancel(false);
+      invoke('cancel_patch').catch(() => {});
       showToast('ยกเลิกแล้ว', 'ยกเลิกกระบวนการและปิดหน้าต่างเรียบร้อยแล้ว', 'info');
       closePatchSetupModal();
       return;
@@ -299,8 +298,9 @@ export const PatchSetupModal: React.FC = () => {
         }
       });
 
+      const effectiveGameId = game.steam_parent_id || game.game_id;
       const installedPath = await invoke<string>('install_patch', {
-        gameId: game.game_id,
+        gameId: effectiveGameId,
         downloadUrl: game.patch_download_url || '',
         gameFolder: game.patch_game_folder || '',
         exeFilename: exeFilename,
@@ -346,9 +346,13 @@ export const PatchSetupModal: React.FC = () => {
         }
       });
 
+      const isIsolated = !!game.patch_isolate_folder;
+      const isolatedFolder = game.patch_isolated_folder_name?.trim() || `${game.title} (Isolated)`;
+      const targetFolder = isIsolated ? isolatedFolder : (game.patch_game_folder || '');
+
       const result = await invoke<string>('fix_game_error54', {
-        gameId: game.game_id,
-        gameFolder: game.patch_game_folder || '',
+        gameId: game.steam_parent_id || game.game_id,
+        gameFolder: targetFolder,
         exePath: game.error54_exe_path || null,
         exePaths: game.error54_exe_paths && game.error54_exe_paths.length > 0 ? game.error54_exe_paths : null,
         toolUrl: null,
@@ -377,11 +381,15 @@ export const PatchSetupModal: React.FC = () => {
     setShortcutLabel('กำลังสร้าง...');
 
     try {
+      const isIsolated = !!game.patch_isolate_folder;
+      const isolatedFolder = game.patch_isolated_folder_name?.trim() || `${game.title} (Isolated)`;
+      const targetFolder = isIsolated ? isolatedFolder : (game.patch_game_folder || null);
+
       const success = await invoke<boolean>('create_desktop_shortcut', {
-        gameId: game.game_id,
+        gameId: game.steam_parent_id || game.game_id,
         exeFilename: game.patch_exe_filename || '',
         title: cleanTitle,
-        gameFolder: game.patch_game_folder || null,
+        gameFolder: targetFolder,
         iconFilename: game.patch_icon_filename || null,
       });
 
@@ -598,14 +606,6 @@ export const PatchSetupModal: React.FC = () => {
                 ? 'เกมบางเกมมีการลงแพทซ์และจัดการต่างกัน กรุณาเลือกหัวข้อที่คุณต้องการดำเนินการก่อนเข้าเกม หรือกด Patch ทั้งหมดตั้งแต่เริ่มต้นเพื่อดำเนินการทีเดียว'
                 : 'เกมบางเกมมีการลงแพทซ์และจัดการต่างกัน กรุณาเลือกหัวข้อที่คุณต้องการดำเนินการก่อนเข้าเกม'}
             </p>
-            {game.patch_isolate_folder && (
-              <div className="flex items-start gap-2.5 px-3 py-2.5 bg-emerald-500/10 border border-emerald-500/20 rounded-xl text-emerald-400 mt-2">
-                <ShieldCheck className="w-4 h-4 shrink-0 text-emerald-400 mt-0.5" />
-                <span className="text-[11px] leading-relaxed text-zinc-300">
-                  <strong className="text-emerald-300 font-semibold">Virtual Isolated Workspace:</strong> ระบบจะจำลองโฟลเดอร์แยกสำหรับเล่นออฟไลน์โดยเฉพาะ โดยไม่ดัดแปลงหรือกระทบไฟล์เกมแท้บน Steam ช่วยป้องกันปัญหา Anti-Cheat ตรวจจับ 100%
-                </span>
-              </div>
-            )}
           </div>
 
           <div className="space-y-4">
@@ -763,33 +763,6 @@ export const PatchSetupModal: React.FC = () => {
                       </h4>
                       <span className="text-[10px] font-medium text-indigo-400/90 group-hover:text-indigo-300 transition-colors">
                         ดูขั้นตอน
-                      </span>
-                    </div>
-                  </div>
-                );
-              }
-
-              if (hasPatch || hasError54 || game.patch_exe_only) {
-                availableActions.push(
-                  <div 
-                    key="uninstallPatch"
-                    onClick={() => {
-                      handleUninstallGamePatch(game);
-                    }}
-                    className="flex-1 flex flex-col items-center justify-center text-center p-3 rounded-xl hover:bg-rose-500/10 active:scale-[0.98] transition-all cursor-pointer group"
-                  >
-                    <CircularActionIcon 
-                      status="idle"
-                      colorClass="text-rose-400"
-                      icon={<Trash2 className="w-6 h-6 text-rose-400 group-hover:scale-105 transition-transform" />}
-                    />
-
-                    <div className="flex flex-col items-center gap-1">
-                      <h4 className="text-xs font-semibold text-zinc-100 group-hover:text-rose-300 transition-colors">
-                        ถอน Patch
-                      </h4>
-                      <span className="text-[10px] font-medium text-rose-400/90 group-hover:text-rose-300 transition-colors">
-                        ล้างไฟล์เดิม
                       </span>
                     </div>
                   </div>

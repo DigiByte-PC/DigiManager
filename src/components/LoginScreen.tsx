@@ -1112,7 +1112,7 @@ export const LoginScreen: React.FC = () => {
                             setTwoFaRecoveryInput(e.target.value.toUpperCase());
                             setTwoFaErrorMsg(null);
                           }}
-                          className="w-full pl-10 pr-4 py-2.5 bg-zinc-950/60 border border-zinc-800 focus:border-zinc-700 focus:ring-1 focus:ring-zinc-700/50 rounded-xl text-zinc-200 placeholder-zinc-700 focus:outline-none transition-all text-xs font-mono tracking-wider"
+                          className="w-full pl-10 pr-4 py-2.5 bg-zinc-950/60 border border-zinc-800 focus:border-zinc-700 focus:ring-1 focus:ring-zinc-700/50 rounded-xl text-zinc-200 placeholder-zinc-700 focus:outline-none transition-all text-xs tracking-wide"
                           autoFocus
                         />
                       </div>
