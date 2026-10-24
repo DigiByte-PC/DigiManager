@@ -49,6 +49,7 @@ export interface SystemPatchStatus {
 
 export interface OwnedGameItem {
   game_id: string;
+  steam_parent_id?: string;
   order_id: string;
   title: string;
   poster_image: string;
@@ -68,6 +69,7 @@ export interface OwnedGameItem {
   patch_exe_only?: boolean;
   patch_exe_filename?: string;
   patch_shortcut_name?: string;
+  patch_icon_filename?: string;
   patch_launch_options_enabled?: boolean;
   patch_launch_options_template?: string;
   patch_game_folder?: string;
@@ -75,8 +77,11 @@ export interface OwnedGameItem {
   profile_sync_enabled?: boolean;
   profile_sync_file?: string;
   profile_sync_key?: string;
+  patch_isolate_folder?: boolean;
+  patch_isolated_folder_name?: string;
   error54_fix_enabled?: boolean;
   error54_exe_path?: string;
+  error54_exe_paths?: string[];
   manifest_enabled?: boolean;
   has_manifests?: boolean;
   manifest_count?: number;
@@ -90,6 +95,13 @@ export interface LaunchOptionModalState {
   gameTitle: string;
   heroImage?: string;
   command: string;
+}
+
+export interface UninstallPatchGuidanceModalState {
+  isOpen: boolean;
+  gameId: string;
+  gameTitle: string;
+  heroImage?: string;
 }
 
 export function generateLaunchOptionCommand(installedPath: string, template: string): string {
@@ -305,6 +317,11 @@ interface AppContextType {
   setPatchSetupGame: React.Dispatch<React.SetStateAction<OwnedGameItem | null>>;
   openPatchSetupModal: (game: OwnedGameItem) => Promise<void>;
   closePatchSetupModal: () => void;
+  uninstallGuidanceModal: UninstallPatchGuidanceModalState | null;
+  setUninstallGuidanceModal: React.Dispatch<React.SetStateAction<UninstallPatchGuidanceModalState | null>>;
+  showUninstallGuidanceModal: (gameId: string, gameTitle: string, heroImage?: string) => void;
+  closeUninstallGuidanceModal: () => void;
+  handleUninstallGamePatch: (game: OwnedGameItem) => Promise<boolean>;
 }
 
 const AppContext = createContext<AppContextType | undefined>(undefined);
@@ -352,7 +369,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const openPatchSetupModal = async (game: OwnedGameItem) => {
     try {
-      const installed = await invoke<boolean>('check_game_installed', { gameId: game.game_id });
+      const installed = await invoke<boolean>('check_game_installed', {
+        gameId: game.steam_parent_id || game.game_id,
+        gameFolder: game.patch_game_folder || null
+      });
       setPatchSetupInstalled(installed);
       setPatchSetupGame(game);
     } catch (err) {
@@ -433,6 +453,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const closeLaunchOptionModal = () => {
     setLaunchOptionModal(null);
+  };
+
+  const [uninstallGuidanceModal, setUninstallGuidanceModal] = useState<UninstallPatchGuidanceModalState | null>(null);
+
+  const showUninstallGuidanceModal = (gameId: string, gameTitle: string, heroImage?: string) => {
+    setUninstallGuidanceModal({
+      isOpen: true,
+      gameId,
+      gameTitle,
+      heroImage
+    });
+  };
+
+  const closeUninstallGuidanceModal = () => {
+    setUninstallGuidanceModal(null);
   };
 
   // Option 1 & 2: Favorites State & Handlers
@@ -894,6 +929,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       for (const game of redeemedGames) {
         let needLua = false;
+        let needManifest = false;
 
         // 1. Lua hash check: Only queue if there is an existing hash that CHANGED
         // If cachedLuaHash is null/empty on first run, seed it so we do not flood the network
@@ -906,20 +942,35 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           }
         }
 
-        // 2. Manifest hash: Seed hash in localStorage to keep it tracked without heavy background downloading
-        if (game.has_manifests && game.manifest_hash) {
-          const cachedManifestHash = localStorage.getItem(`manifest_hash_${game.game_id}`);
-          if (!cachedManifestHash) {
-            localStorage.setItem(`manifest_hash_${game.game_id}`, game.manifest_hash);
+        // 2. Manifest check: Always verify physical presence in Steam depotcache!
+        if (game.has_manifests) {
+          let hasLocalManifests = false;
+          try {
+            hasLocalManifests = await invoke<boolean>('check_game_manifests_installed', { gameId: game.steam_parent_id || game.game_id });
+          } catch (e) {
+            console.warn(`Failed to check local manifests for ${game.title}:`, e);
+            hasLocalManifests = false;
           }
+
+          const cachedManifestHash = localStorage.getItem(`manifest_hash_${game.game_id}`);
+          if (!hasLocalManifests) {
+            // Physical .manifest files are completely missing from Steam depotcache!
+            needManifest = true;
+          } else if (game.manifest_hash && (!cachedManifestHash || cachedManifestHash !== game.manifest_hash)) {
+            // Files exist on disk, but server published a new update
+            needManifest = true;
+          }
+        } else {
+          // If manifest mode was disabled on server for this game, remove cached manifest hash
+          localStorage.removeItem(`manifest_hash_${game.game_id}`);
         }
 
-        if (needLua) {
-          queue.push({ game, needLua: true, needManifest: false });
+        if (needLua || needManifest) {
+          queue.push({ game, needLua, needManifest });
         }
       }
 
-      // If no lua scripts changed, ZERO network requests and ZERO background load!
+      // If no lua scripts or manifests changed, ZERO network requests and ZERO background load!
       if (queue.length === 0) return;
 
       // Prevent concurrent queue workers
@@ -934,22 +985,40 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           setRedeemingOrderId(game.order_id);
           setRedeemProgressMap(prev => ({ ...prev, [game.order_id]: 15 }));
 
-          // Update Lua script if modified on server
-          const res = await fetch(
-            `${getApiBaseUrl()}/redeem.php?action=get_lua&key=${encodeURIComponent(game.order_id)}&steamid=${encodeURIComponent(activeSteamUser)}&username=${encodeURIComponent(username)}`,
-            { headers: { 'ngrok-skip-browser-warning': 'true' } }
-          );
-          if (res.ok) {
-            const serverLua = await res.text();
-            if (!serverLua.startsWith('-- ERROR:')) {
-              const writeSuccess = await invoke<boolean>('write_lua_file', {
-                gameId: game.game_id,
-                content: serverLua
+          // Step A: Sync Manifests first if game has manifests and needManifest is true
+          if (item.needManifest && game.has_manifests) {
+            try {
+              const syncRes = await handleSyncManifests(game, true, (pct) => {
+                const scaledPct = Math.min(80, Math.max(15, Math.round(15 + (pct * 0.65))));
+                setRedeemProgressMap(prev => ({ ...prev, [game.order_id]: scaledPct }));
               });
-              if (writeSuccess) {
-                setLuaExistsMap(prev => ({ ...prev, [game.game_id]: true }));
-                if (game.lua_hash) {
-                  localStorage.setItem(`lua_hash_${game.order_id}`, game.lua_hash);
+              if (syncRes.success && syncRes.count > 0 && game.manifest_hash) {
+                localStorage.setItem(`manifest_hash_${game.game_id}`, game.manifest_hash);
+              }
+            } catch (mErr) {
+              console.warn(`Silent manifest sync error for ${game.title}:`, mErr);
+            }
+          }
+
+          // Step B: Update Lua script if modified on server or after manifest sync
+          if (item.needLua || item.needManifest) {
+            setRedeemProgressMap(prev => ({ ...prev, [game.order_id]: 85 }));
+            const res = await fetch(
+              `${getApiBaseUrl()}/redeem.php?action=get_lua&key=${encodeURIComponent(game.order_id)}&steamid=${encodeURIComponent(activeSteamUser)}&username=${encodeURIComponent(username)}`,
+              { headers: { 'ngrok-skip-browser-warning': 'true' } }
+            );
+            if (res.ok) {
+              const serverLua = await res.text();
+              if (!serverLua.startsWith('-- ERROR:')) {
+                const writeSuccess = await invoke<boolean>('write_lua_file', {
+                  gameId: game.steam_parent_id || game.game_id,
+                  content: serverLua
+                });
+                if (writeSuccess) {
+                  setLuaExistsMap(prev => ({ ...prev, [game.game_id]: true }));
+                  if (game.lua_hash) {
+                    localStorage.setItem(`lua_hash_${game.order_id}`, game.lua_hash);
+                  }
                 }
               }
             }
@@ -982,16 +1051,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const response = await fetch(`${getApiBaseUrl()}/user-library.php?username=${encodeURIComponent(username)}`);
       const data = await response.json();
       if (data.success) {
-        const gameIds = data.games.map((g: any) => g.game_id);
-        let map: Record<string, boolean> = {};
+        const targetFileIds = Array.from(new Set(data.games.map((g: any) => g.steam_parent_id || g.game_id)));
+        let fileMap: Record<string, boolean> = {};
         try {
-          map = await invoke<Record<string, boolean>>('check_lua_files', { gameIds });
+          fileMap = await invoke<Record<string, boolean>>('check_lua_files', { gameIds: targetFileIds });
         } catch (err) {
           console.error('Failed to batch check lua files:', err);
-          data.games.forEach((game: any) => {
-            map[game.game_id] = false;
-          });
         }
+        let map: Record<string, boolean> = {};
+        data.games.forEach((game: any) => {
+          const fileId = game.steam_parent_id || game.game_id;
+          map[game.game_id] = !!fileMap[fileId];
+        });
 
         localStorage.setItem(`ownedGames_${username}`, JSON.stringify(data.games));
         localStorage.setItem(`luaExistsMap_${username}`, JSON.stringify(map));
@@ -1019,7 +1090,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const handleRedeem = async (game: OwnedGameItem, playBtnText: string) => {
     if (playBtnText === 'เริ่มเล่นเกม') {
       try {
-        await invoke('open_steam_uri', { uri: `steam://run/${game.game_id}` });
+        await invoke('open_steam_uri', { uri: `steam://run/${game.steam_parent_id || game.game_id}` });
       } catch (err) {
         console.error('Failed to open game via Steam:', err);
         await showAlert('เกิดข้อผิดพลาด', 'เกิดข้อผิดพลาดในการเปิดเกมผ่าน Steam', game.game_id);
@@ -1144,7 +1215,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         // STEP 2: Write Lua file at the very end so Steam only detects the game after manifests are in place
         setRedeemProgressMap(prev => ({ ...prev, [game.order_id]: 90 }));
         const writeSuccess = await invoke<boolean>('write_lua_file', {
-          gameId: game.game_id,
+          gameId: game.steam_parent_id || game.game_id,
           content: data.lua_config
         });
 
@@ -1283,7 +1354,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             extraFiles: game.patch_extra_files || [],
             profileSyncEnabled: game.profile_sync_enabled ?? false,
             profileSyncFile: game.profile_sync_file ?? '',
-            profileSyncKey: game.profile_sync_key ?? ''
+            profileSyncKey: game.profile_sync_key ?? '',
+            iconFilename: game.patch_icon_filename || null,
+            isolateFolder: game.patch_isolate_folder ?? false,
+            isolatedFolderName: game.patch_isolated_folder_name || null
           });
 
           setShowProgressModal(false);
@@ -1354,7 +1428,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             extraFiles: game.patch_extra_files || [],
             profileSyncEnabled: game.profile_sync_enabled ?? false,
             profileSyncFile: game.profile_sync_file ?? '',
-            profileSyncKey: game.profile_sync_key ?? ''
+            profileSyncKey: game.profile_sync_key ?? '',
+            isolateFolder: game.patch_isolate_folder ?? false,
+            isolatedFolderName: game.patch_isolated_folder_name || null
           });
 
           setShowProgressModal(false);
@@ -1381,6 +1457,74 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           if (unlisten) unlisten();
         }
       }
+    }
+  };
+
+  const handleUninstallGamePatch = async (game: OwnedGameItem): Promise<boolean> => {
+    const confirmed = await showConfirm(
+      'ยืนยันการถอด Patch',
+      `คุณต้องการถอนการติดตั้ง Patch และลบ Shortcut หน้าจอของ "${game.title}" หรือไม่?\n\nระบบจะล้างไฟล์ Patch และไฟล์เสริมทั้งหมดออกจากเครื่อง`,
+      'ยืนยันถอด Patch',
+      'ยกเลิก',
+      game.game_id,
+      game.hero_image || game.header_image
+    );
+
+    if (!confirmed) return false;
+
+    const gameFolder = game.patch_game_folder ? game.patch_game_folder.trim() : '';
+    const exeFilename = game.patch_exe_filename || '';
+    const effectiveTitle = (game.patch_shortcut_name && game.patch_shortcut_name.trim())
+      ? game.patch_shortcut_name.trim()
+      : game.title;
+
+    let unlisten: (() => void) | null = null;
+    try {
+      setShowProgressModal(true);
+      setActivePatchGame(game);
+      setPatchProgress({
+        status: 'preparing_uninstall',
+        progress: 10,
+        message: 'กำลังเตรียมถอนการติดตั้ง Patch...'
+      });
+
+      unlisten = await listen<{ status: string; progress: number; message: string }>('patch-progress', (event) => {
+        setPatchProgress(event.payload);
+      });
+
+      await invoke<number>('uninstall_game_patch', {
+        gameId: game.game_id,
+        downloadUrl: game.patch_download_url || null,
+        gameFolder: gameFolder,
+        exeFilename: exeFilename,
+        title: effectiveTitle,
+        extraFiles: game.patch_extra_files || []
+      });
+
+      setShowProgressModal(false);
+      setActivePatchGame(null);
+      setPatchProgress(null);
+
+      // Close patch setup modal if open
+      closePatchSetupModal();
+
+      // Open Post-Uninstall Guidance Modal
+      showUninstallGuidanceModal(
+        game.game_id,
+        game.title,
+        game.hero_image || game.header_image
+      );
+
+      return true;
+    } catch (err) {
+      console.error('Failed to uninstall patch:', err);
+      setShowProgressModal(false);
+      setActivePatchGame(null);
+      setPatchProgress(null);
+      await showAlert('ถอนการติดตั้งไม่สำเร็จ', String(err), game.game_id);
+      return false;
+    } finally {
+      if (unlisten) unlisten();
     }
   };
 
@@ -1415,6 +1559,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         gameId: game.game_id,
         gameFolder: game.patch_game_folder || '',
         exePath: game.error54_exe_path || null,
+        exePaths: game.error54_exe_paths && game.error54_exe_paths.length > 0 ? game.error54_exe_paths : null,
         toolUrl: null
       });
 
@@ -1638,7 +1783,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return;
       }
 
-      const localLua = await invoke<string>('read_lua_file', { gameId: game.game_id });
+      const localLua = await invoke<string>('read_lua_file', { gameId: game.steam_parent_id || game.game_id });
 
       const normalizeContent = (str: string) => {
         return str
@@ -1647,18 +1792,36 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           .replace(/\r/g, '\n')
           .split('\n')
           .filter(line => !line.trim().startsWith('-- Generated'))
-          .map(line => line.trim().replace(/^--\s*setManifestid\(/, 'setManifestid('))
+          .map(line => line.trim())
           .join('\n')
           .trim();
       };
 
+      let needManifestUpdate = false;
+      if (game.has_manifests) {
+        let hasLocalManifests = false;
+        try {
+          hasLocalManifests = await invoke<boolean>('check_game_manifests_installed', { gameId: game.steam_parent_id || game.game_id });
+        } catch {
+          hasLocalManifests = false;
+        }
+        const cachedManifestHash = localStorage.getItem(`manifest_hash_${game.game_id}`);
+        if (!hasLocalManifests || (game.manifest_hash && cachedManifestHash !== game.manifest_hash)) {
+          needManifestUpdate = true;
+        }
+      }
+
       setIsLoadingGames(false);
-      if (normalizeContent(localLua) === normalizeContent(serverLua)) {
-        await showAlert('เช็คอัพเดท', `สคริปต์เกม [${game.title}] เป็นเวอร์ชันล่าสุดและตรงกับเซิร์ฟเวอร์ร้านค้าแล้ว`, game.game_id, game.hero_image);
+      const isLuaSame = normalizeContent(localLua) === normalizeContent(serverLua);
+
+      if (isLuaSame && !needManifestUpdate) {
+        await showAlert('เช็คอัพเดท', `ข้อมูลและสคริปต์ของเกม [${game.title}] เป็นเวอร์ชันล่าสุดและครบถ้วนตรงกับเซิร์ฟเวอร์ร้านค้าแล้ว`, game.game_id, game.hero_image);
       } else {
         const confirm = await showConfirm(
           'พบข้อมูลอัปเดตใหม่',
-          `พบเวอร์ชันอัปเดตใหม่สำหรับสคริปต์เกม [${game.title}] บนเซิร์ฟเวอร์ของร้านค้า\n\nต้องการอัปเดตสคริปต์บนเครื่องของคุณให้ตรงกับเซิร์ฟเวอร์เลยหรือไม่?`,
+          needManifestUpdate && isLuaSame
+            ? `พบไฟล์ Depot Manifest ที่ต้องดาวน์โหลดเพิ่มเติมสำหรับเกม [${game.title}]\n\nต้องการดาวน์โหลดและติดตั้งไฟล์ Manifest เลยหรือไม่?`
+            : `พบเวอร์ชันอัปเดตใหม่สำหรับเกม [${game.title}] บนเซิร์ฟเวอร์ของร้านค้า\n\nต้องการอัปเดตข้อมูลบนเครื่องของคุณให้ตรงกับเซิร์ฟเวอร์เลยหรือไม่?`,
           undefined,
           undefined,
           game.game_id,
@@ -1678,7 +1841,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           }
 
           const writeSuccess = await invoke<boolean>('write_lua_file', {
-            gameId: game.game_id,
+            gameId: game.steam_parent_id || game.game_id,
             content: serverLua
           });
           setIsLoadingGames(false);
@@ -1687,7 +1850,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             if (game.lua_hash) {
               localStorage.setItem(`lua_hash_${game.order_id}`, game.lua_hash);
             }
-            await showAlert('สำเร็จ', `อัปเดตสคริปต์เกม [${game.title}]${manifestMsg} เป็นเวอร์ชันล่าสุดสำเร็จแล้ว!`, game.game_id, game.hero_image);
+            await showAlert('สำเร็จ', `อัปเดตข้อมูลเกม [${game.title}]${manifestMsg} เรียบร้อยแล้ว!`, game.game_id, game.hero_image);
           } else {
             await showAlert('ข้อผิดพลาด', 'ไม่สามารถเขียนไฟล์สิทธิ์เวอร์ชันใหม่ลงในระบบได้', game.game_id, game.hero_image);
           }
@@ -1713,7 +1876,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     setIsLoadingGames(true);
     try {
-      const wasDeleted = await invoke<boolean>('delete_lua_file', { gameId: game.game_id });
+      const wasDeleted = await invoke<boolean>('delete_lua_file', { gameId: game.steam_parent_id || game.game_id });
       setIsLoadingGames(false);
       if (wasDeleted) {
         setLuaExistsMap(prev => ({ ...prev, [game.game_id]: false }));
@@ -1762,7 +1925,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setRedeemProgressMap(prev => ({ ...prev, [game.order_id]: 25 }));
 
       await invoke('clear_game_cache', {
-        gameId: game.game_id,
+        gameId: game.steam_parent_id || game.game_id,
         extraDepotIds
       });
 
@@ -1772,16 +1935,45 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setRedeemProgressMap(prev => ({ ...prev, [game.order_id]: 40 }));
         try {
           const syncRes = await handleSyncManifests(game, true, (pct) => {
-            const mappedPct = Math.round(40 + (pct / 100) * 55);
+            const mappedPct = Math.round(40 + (pct / 100) * 40);
             setRedeemProgressMap(prev => ({ ...prev, [game.order_id]: mappedPct }));
           });
           if (!syncRes.success || syncRes.count === 0) {
             manifestSyncSucceeded = false;
+          } else if (game.manifest_hash) {
+            localStorage.setItem(`manifest_hash_${game.game_id}`, game.manifest_hash);
           }
         } catch (syncErr) {
           console.warn('Auto re-sync manifests after clear cache error:', syncErr);
           manifestSyncSucceeded = false;
         }
+      }
+
+      // Re-fetch and write the latest Lua script from server
+      setRedeemProgressMap(prev => ({ ...prev, [game.order_id]: 85 }));
+      try {
+        const activeSteamUser = await invoke<string>('get_steam_user');
+        const luaRes = await fetch(
+          `${getApiBaseUrl()}/redeem.php?action=get_lua&key=${encodeURIComponent(game.order_id)}&steamid=${encodeURIComponent(activeSteamUser || '')}&username=${encodeURIComponent(user?.username || '')}`,
+          { headers: { 'ngrok-skip-browser-warning': 'true' } }
+        );
+        if (luaRes.ok) {
+          const serverLua = await luaRes.text();
+          if (!serverLua.startsWith('-- ERROR:')) {
+            const writeSuccess = await invoke<boolean>('write_lua_file', {
+              gameId: game.steam_parent_id || game.game_id,
+              content: serverLua
+            });
+            if (writeSuccess) {
+              setLuaExistsMap(prev => ({ ...prev, [game.game_id]: true }));
+              if (game.lua_hash) {
+                localStorage.setItem(`lua_hash_${game.order_id}`, game.lua_hash);
+              }
+            }
+          }
+        }
+      } catch (luaErr) {
+        console.warn('Auto re-sync lua script after clear cache error:', luaErr);
       }
 
       setRedeemProgressMap(prev => ({ ...prev, [game.order_id]: 100 }));
@@ -1838,9 +2030,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         : game.title;
 
       const success = await invoke<boolean>('create_desktop_shortcut', {
-        gameId: game.game_id,
+        gameId: game.steam_parent_id || game.game_id,
         exeFilename: exeFilename,
-        title: effectiveTitle
+        title: effectiveTitle,
+        gameFolder: game.patch_game_folder || null,
+        iconFilename: game.patch_icon_filename || null
       });
 
       if (success) {
@@ -1906,7 +2100,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
 
         let targetDownloadUrl = listData.zip_download_url || listData.manifest_zip_url;
-        const serverFallbackUrl = `${getApiBaseUrl()}/manifests.php?action=download_zip&app_id=${encodeURIComponent(game.game_id)}&game_id=${encodeURIComponent(game.game_id)}`;
+        const serverFallbackUrl = `${getApiBaseUrl()}/manifests.php?action=download_zip&app_id=${encodeURIComponent(game.game_id)}&game_id=${encodeURIComponent(game.game_id)}&force_local=1`;
 
         if (!targetDownloadUrl) {
           targetDownloadUrl = serverFallbackUrl;
@@ -1928,25 +2122,48 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           });
           downloadedCount = extractedCount || listData.count || 1;
         } catch (nativeErr) {
-          console.warn('download_and_extract_manifest_zip error, falling back to web fetch:', nativeErr);
-          const dlRes = await fetch(targetDownloadUrl, {
-            headers: { 'ngrok-skip-browser-warning': 'true' }
-          });
+          console.warn('download_and_extract_manifest_zip error, falling back to server zip fetch:', nativeErr);
+          try {
+            const dlRes = await fetch(serverFallbackUrl, {
+              headers: { 'ngrok-skip-browser-warning': 'true' }
+            });
 
-          if (!dlRes.ok) {
-            throw new Error('ดาวน์โหลดไฟล์แพ็กเกจ Manifests ล้มเหลว');
+            if (dlRes.ok) {
+              if (onProgress) {
+                onProgress(75);
+              } else {
+                setRedeemProgressMap(prev => ({ ...prev, [game.order_id]: 75 }));
+              }
+              const arrayBuf = await dlRes.arrayBuffer();
+              const bytes = Array.from(new Uint8Array(arrayBuf));
+              const extractedCount = await invoke<number>('extract_manifest_zip', { bytes });
+              downloadedCount = extractedCount || listData.count || 1;
+            } else {
+              throw new Error('Local server zip download failed');
+            }
+          } catch (fbErr) {
+            console.warn('Local zip fallback failed, falling back to individual manifest download:', fbErr);
+            if (Array.isArray(listData.manifests) && listData.manifests.length > 0) {
+              const totalManifests = listData.manifests.length;
+              for (let i = 0; i < totalManifests; i++) {
+                const m = listData.manifests[i];
+                try {
+                  const mRes = await fetch(
+                    `${getApiBaseUrl()}/manifests.php?action=download&app_id=${encodeURIComponent(game.game_id)}&game_id=${encodeURIComponent(game.game_id)}&filename=${encodeURIComponent(m.filename)}&file=${encodeURIComponent(m.filename)}`,
+                    { headers: { 'ngrok-skip-browser-warning': 'true' } }
+                  );
+                  if (mRes.ok) {
+                    const mBuf = await mRes.arrayBuffer();
+                    const mBytes = Array.from(new Uint8Array(mBuf));
+                    await invoke('write_manifest_file', { filename: m.filename, bytes: mBytes });
+                    downloadedCount++;
+                  }
+                } catch (mErr) {
+                  console.error(`Error saving manifest ${m.filename}:`, mErr);
+                }
+              }
+            }
           }
-
-          if (onProgress) {
-            onProgress(75);
-          } else {
-            setRedeemProgressMap(prev => ({ ...prev, [game.order_id]: 75 }));
-          }
-
-          const arrayBuf = await dlRes.arrayBuffer();
-          const bytes = Array.from(new Uint8Array(arrayBuf));
-          const extractedCount = await invoke<number>('extract_manifest_zip', { bytes });
-          downloadedCount = extractedCount || listData.count || 1;
         }
 
         if (onProgress) {
@@ -2450,7 +2667,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       patchSetupInstalled,
       setPatchSetupGame,
       openPatchSetupModal,
-      closePatchSetupModal
+      closePatchSetupModal,
+      uninstallGuidanceModal,
+      setUninstallGuidanceModal,
+      showUninstallGuidanceModal,
+      closeUninstallGuidanceModal,
+      handleUninstallGamePatch
     }}>
       {children}
     </AppContext.Provider>

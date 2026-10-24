@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { 
   Package, 
   ShieldCheck, 
@@ -9,7 +9,8 @@ import {
   Wrench,
   Loader2, 
   Sparkles, 
-  AlertCircle
+  AlertCircle,
+  Trash2
 } from 'lucide-react';
 import { useAppContext } from '../context/AppContext';
 import { invoke } from '@tauri-apps/api/core';
@@ -134,7 +135,8 @@ export const PatchSetupModal: React.FC = () => {
     patchSetupInstalled,
     closePatchSetupModal,
     showToast,
-    showLaunchOptionGuidance
+    showLaunchOptionGuidance,
+    handleUninstallGamePatch
   } = useAppContext();
 
   // Step progress states
@@ -214,18 +216,6 @@ export const PatchSetupModal: React.FC = () => {
     closePatchSetupModal();
   };
 
-  const checkInstallation = useCallback(async () => {
-    if (!patchSetupGame?.game_id) return;
-    try {
-      const installed = await invoke<boolean>('check_game_installed', {
-        gameId: patchSetupGame.game_id
-      });
-      setIsInstalled(installed);
-    } catch (e) {
-      console.error('Failed to check game install status:', e);
-      setIsInstalled(true);
-    }
-  }, [patchSetupGame?.game_id]);
 
   useEffect(() => {
     if (patchSetupGame) {
@@ -243,13 +233,11 @@ export const PatchSetupModal: React.FC = () => {
 
       if (patchSetupInstalled !== null && patchSetupInstalled !== undefined) {
         setIsInstalled(patchSetupInstalled);
-      } else {
-        checkInstallation();
       }
     } else {
       setIsInstalled(null);
     }
-  }, [patchSetupGame?.game_id, patchSetupInstalled, checkInstallation]);
+  }, [patchSetupGame?.game_id, patchSetupInstalled]);
 
   useEffect(() => {
     setIsBannerLoading(true);
@@ -321,7 +309,9 @@ export const PatchSetupModal: React.FC = () => {
         extraFiles: game.patch_extra_files || [],
         profileSyncEnabled: game.profile_sync_enabled ?? false,
         profileSyncFile: game.profile_sync_file ?? '',
-        profileSyncKey: game.profile_sync_key ?? ''
+        profileSyncKey: game.profile_sync_key ?? '',
+        isolateFolder: game.patch_isolate_folder ?? false,
+        isolatedFolderName: game.patch_isolated_folder_name || null
       });
 
       setPatchStatus('success');
@@ -360,6 +350,7 @@ export const PatchSetupModal: React.FC = () => {
         gameId: game.game_id,
         gameFolder: game.patch_game_folder || '',
         exePath: game.error54_exe_path || null,
+        exePaths: game.error54_exe_paths && game.error54_exe_paths.length > 0 ? game.error54_exe_paths : null,
         toolUrl: null,
       });
 
@@ -390,6 +381,8 @@ export const PatchSetupModal: React.FC = () => {
         gameId: game.game_id,
         exeFilename: game.patch_exe_filename || '',
         title: cleanTitle,
+        gameFolder: game.patch_game_folder || null,
+        iconFilename: game.patch_icon_filename || null,
       });
 
       if (success) {
@@ -462,6 +455,11 @@ export const PatchSetupModal: React.FC = () => {
 
 
 
+  // Guard: If installation status is still resolving (null), do not render View B prematurely to eliminate any visual flicker
+  if (isInstalled === null) {
+    return null;
+  }
+
   // DEDICATED VIEW A: UNINSTALLED / WARNING MODAL (Shadcn Minimal Alert Dialog with Cover Banner)
   if (isInstalled === false) {
     return (
@@ -528,7 +526,7 @@ export const PatchSetupModal: React.FC = () => {
               </button>
 
               <button
-                onClick={() => invoke('open_steam_uri', { uri: `steam://install/${game.game_id}` })}
+                onClick={() => invoke('open_steam_uri', { uri: `steam://install/${game.steam_parent_id || game.game_id}` })}
                 className="px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-zinc-950 shadow-md shadow-amber-950/30 active:scale-98 transition-all cursor-pointer"
               >
                 <ExternalLink className="w-3.5 h-3.5" />
@@ -600,6 +598,14 @@ export const PatchSetupModal: React.FC = () => {
                 ? 'เกมบางเกมมีการลงแพทซ์และจัดการต่างกัน กรุณาเลือกหัวข้อที่คุณต้องการดำเนินการก่อนเข้าเกม หรือกด Patch ทั้งหมดตั้งแต่เริ่มต้นเพื่อดำเนินการทีเดียว'
                 : 'เกมบางเกมมีการลงแพทซ์และจัดการต่างกัน กรุณาเลือกหัวข้อที่คุณต้องการดำเนินการก่อนเข้าเกม'}
             </p>
+            {game.patch_isolate_folder && (
+              <div className="flex items-start gap-2.5 px-3 py-2.5 bg-emerald-500/10 border border-emerald-500/20 rounded-xl text-emerald-400 mt-2">
+                <ShieldCheck className="w-4 h-4 shrink-0 text-emerald-400 mt-0.5" />
+                <span className="text-[11px] leading-relaxed text-zinc-300">
+                  <strong className="text-emerald-300 font-semibold">Virtual Isolated Workspace:</strong> ระบบจะจำลองโฟลเดอร์แยกสำหรับเล่นออฟไลน์โดยเฉพาะ โดยไม่ดัดแปลงหรือกระทบไฟล์เกมแท้บน Steam ช่วยป้องกันปัญหา Anti-Cheat ตรวจจับ 100%
+                </span>
+              </div>
+            )}
           </div>
 
           <div className="space-y-4">
@@ -757,6 +763,33 @@ export const PatchSetupModal: React.FC = () => {
                       </h4>
                       <span className="text-[10px] font-medium text-indigo-400/90 group-hover:text-indigo-300 transition-colors">
                         ดูขั้นตอน
+                      </span>
+                    </div>
+                  </div>
+                );
+              }
+
+              if (hasPatch || hasError54 || game.patch_exe_only) {
+                availableActions.push(
+                  <div 
+                    key="uninstallPatch"
+                    onClick={() => {
+                      handleUninstallGamePatch(game);
+                    }}
+                    className="flex-1 flex flex-col items-center justify-center text-center p-3 rounded-xl hover:bg-rose-500/10 active:scale-[0.98] transition-all cursor-pointer group"
+                  >
+                    <CircularActionIcon 
+                      status="idle"
+                      colorClass="text-rose-400"
+                      icon={<Trash2 className="w-6 h-6 text-rose-400 group-hover:scale-105 transition-transform" />}
+                    />
+
+                    <div className="flex flex-col items-center gap-1">
+                      <h4 className="text-xs font-semibold text-zinc-100 group-hover:text-rose-300 transition-colors">
+                        ถอน Patch
+                      </h4>
+                      <span className="text-[10px] font-medium text-rose-400/90 group-hover:text-rose-300 transition-colors">
+                        ล้างไฟล์เดิม
                       </span>
                     </div>
                   </div>

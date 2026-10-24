@@ -20,6 +20,7 @@ import { ProgressModal } from './components/ProgressModal';
 import { LaunchOptionModal } from './components/LaunchOptionModal';
 import { GlobalModal } from './components/GlobalModal';
 import { PatchSetupModal } from './components/PatchSetupModal';
+import { UninstallPatchGuidanceModal } from './components/UninstallPatchGuidanceModal';
 import { Tooltip } from './components/Tooltip';
 
 const appWindow = getCurrentWindow();
@@ -385,6 +386,7 @@ function AppContent() {
       <LaunchOptionModal />
       <GlobalModal />
       <PatchSetupModal />
+      <UninstallPatchGuidanceModal />
 
     </div>
   );

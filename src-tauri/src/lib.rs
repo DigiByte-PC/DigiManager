@@ -2,10 +2,13 @@
 
 use std::sync::Mutex;
 use std::io::Read;
+use std::time::{Duration, Instant};
 use tauri::Emitter;
 use tauri::Manager;
 use tauri::tray::{TrayIconBuilder, MouseButton, MouseButtonState, TrayIconEvent};
 use tauri::menu::{Menu, MenuItem};
+
+static STEAM_LIBRARY_PATHS_CACHE: Mutex<Option<(Instant, Vec<String>)>> = Mutex::new(None);
 
 fn create_command(program: &str) -> std::process::Command {
     let mut cmd = std::process::Command::new(program);
@@ -87,6 +90,23 @@ struct ExtraFilePatch {
     download_url: String,
     target_path: String,
 }
+
+#[derive(serde::Deserialize, serde::Serialize, Clone, Debug)]
+struct GamePatchReceipt {
+    game_id: String,
+    install_path: String,
+    files: Vec<String>,
+    extra_files: Vec<String>,
+    shortcut_title: Option<String>,
+    timestamp: u64,
+    #[serde(default)]
+    is_isolated: Option<bool>,
+    #[serde(default)]
+    isolated_path: Option<String>,
+    #[serde(default)]
+    junctions: Option<Vec<String>>,
+}
+
 
 fn get_steam_registry_values() -> Option<(String, String)> {
     if cfg!(target_os = "windows") {
@@ -459,7 +479,8 @@ fn extract_manifest_zip(bytes: Vec<u8>) -> Result<usize, String> {
 async fn download_and_extract_manifest_zip(url: String, fallback_url: Option<String>) -> Result<usize, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let client = reqwest::blocking::Client::builder()
-            .timeout(std::time::Duration::from_secs(180))
+            .connect_timeout(std::time::Duration::from_secs(8))
+            .timeout(std::time::Duration::from_secs(15))
             .build()
             .map_err(|e| format!("Failed to create HTTP client: {}", e))?;
 
@@ -525,6 +546,51 @@ fn check_manifest_files(filenames: Vec<String>) -> std::collections::HashMap<Str
 }
 
 #[tauri::command]
+fn check_game_manifests_installed(app: tauri::AppHandle, game_id: String) -> bool {
+    let clean_game_id = game_id.trim();
+    if clean_game_id.is_empty() {
+        return false;
+    }
+    let mut depots = std::collections::HashSet::new();
+    depots.insert(clean_game_id.to_string());
+
+    let target_dir = get_diby_dir(&app);
+    let target_lua = target_dir.join(format!("{}.lua", clean_game_id));
+    if target_lua.exists() {
+        if let Ok(content) = std::fs::read_to_string(&target_lua) {
+            for line in content.lines() {
+                let trimmed = line.trim();
+                if trimmed.starts_with("addappid") || trimmed.starts_with("setManifestid") || trimmed.starts_with("-- setManifestid") || trimmed.starts_with("--setManifestid") {
+                    if let Some(start) = trimmed.find('(') {
+                        let rest = &trimmed[start + 1..];
+                        let candidate: String = rest.chars().take_while(|c| c.is_digit(10)).collect();
+                        if !candidate.is_empty() {
+                            depots.insert(candidate);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if let Ok(depotcache) = get_steam_depotcache_dir() {
+        if let Ok(entries) = std::fs::read_dir(&depotcache) {
+            for entry in entries.flatten() {
+                let fname = entry.file_name().to_string_lossy().to_string();
+                if fname.ends_with(".manifest") {
+                    for d in &depots {
+                        if fname.starts_with(&format!("{}_", d)) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+#[tauri::command]
 fn open_depotcache_folder() -> Result<bool, String> {
     let depotcache = get_steam_depotcache_dir()?;
     open_folder_in_explorer(depotcache.to_string_lossy().to_string());
@@ -577,6 +643,15 @@ struct ClearGameCacheResult {
 }
 
 fn get_all_steam_library_paths() -> Vec<String> {
+    // 0. Fast-path: Check in-memory cache (60s TTL) to make modal open instantly (0ms)
+    if let Ok(guard) = STEAM_LIBRARY_PATHS_CACHE.lock() {
+        if let Some((timestamp, ref paths)) = *guard {
+            if timestamp.elapsed() < Duration::from_secs(60) && !paths.is_empty() {
+                return paths.clone();
+            }
+        }
+    }
+
     let mut library_paths = Vec::new();
 
     // 1. Primary Steam installation directory
@@ -590,7 +665,7 @@ fn get_all_steam_library_paths() -> Vec<String> {
         library_paths.push(primary_steam_path.clone());
     }
 
-    // 2. Parse libraryfolders.vdf from Steam directory
+    // 2. Parse libraryfolders.vdf from Steam directory (Official Steam Library Map)
     let vdf_candidates = [
         format!("{}\\steamapps\\libraryfolders.vdf", primary_steam_path),
         format!("{}\\config\\libraryfolders.vdf", primary_steam_path),
@@ -627,25 +702,27 @@ fn get_all_steam_library_paths() -> Vec<String> {
         }
     }
 
-    // 3. Proactive Auto-Discovery across all available Windows drive letters (A: to Z:)
-    // Handles cases where Steam is on another drive (e.g. D:\Steam) and games are in C:\SteamLibrary
-    let common_subdirs = [
-        "SteamLibrary",
-        "Steam",
-        "Program Files (x86)\\Steam",
-        "Program Files\\Steam",
-        "Games\\SteamLibrary",
-        "Games\\Steam",
-    ];
+    // 3. Fallback Auto-Discovery: ONLY run if no library folders were found from registry & libraryfolders.vdf
+    // This avoids massive OS hangs (1-3 seconds) from Windows checking disconnected drives, empty floppy A:/B:, or sleeping disks
+    if library_paths.is_empty() {
+        let common_subdirs = [
+            "SteamLibrary",
+            "Steam",
+            "Program Files (x86)\\Steam",
+            "Program Files\\Steam",
+            "Games\\SteamLibrary",
+            "Games\\Steam",
+        ];
 
-    for drive_letter in b'A'..=b'Z' {
-        let drive = format!("{}:\\", drive_letter as char);
-        if std::path::Path::new(&drive).exists() {
-            for subdir in &common_subdirs {
-                let candidate = format!("{}{}", drive, subdir);
-                let p = std::path::Path::new(&candidate);
-                if p.exists() && p.join("steamapps").exists() {
-                    library_paths.push(candidate);
+        for drive_letter in b'C'..=b'Z' {
+            let drive = format!("{}:\\", drive_letter as char);
+            if std::path::Path::new(&drive).exists() {
+                for subdir in &common_subdirs {
+                    let candidate = format!("{}{}", drive, subdir);
+                    let p = std::path::Path::new(&candidate);
+                    if p.exists() && p.join("steamapps").exists() {
+                        library_paths.push(candidate);
+                    }
                 }
             }
         }
@@ -662,8 +739,14 @@ fn get_all_steam_library_paths() -> Vec<String> {
         }
     }
 
+    // 5. Store into thread-safe memory cache
+    if let Ok(mut guard) = STEAM_LIBRARY_PATHS_CACHE.lock() {
+        *guard = Some((Instant::now(), clean_paths.clone()));
+    }
+
     clean_paths
 }
+
 
 #[tauri::command]
 async fn clear_game_cache(
@@ -974,11 +1057,45 @@ fn base64_encode(bytes: &[u8]) -> String {
     result
 }
 
-fn create_desktop_shortcut_internal(game_id: &str, install_path: &str, exe_filename: &str, title: &str) -> bool {
+fn resolve_icon_path(install_path: &str, target_exe: &str, custom_icon: Option<&str>) -> Option<String> {
+    if let Some(icon_input) = custom_icon {
+        let clean = icon_input.trim();
+        if !clean.is_empty() {
+            if let Some((found_icon, _)) = resolve_target_executable(install_path, clean) {
+                return Some(found_icon);
+            }
+        }
+    }
+
+    // Auto-detect matching icon near the target executable (e.g. !start_sp26.ico next to !start_sp26.bat)
+    let target_path = std::path::Path::new(target_exe);
+    if let Some(parent) = target_path.parent() {
+        if let Some(stem) = target_path.file_stem().and_then(|s| s.to_str()) {
+            let candidate_ico = parent.join(format!("{}.ico", stem));
+            if candidate_ico.exists() && candidate_ico.is_file() {
+                return Some(candidate_ico.to_string_lossy().to_string());
+            }
+        }
+    }
+
+    // Auto-detect root fallback icon files
+    let install_dir = std::path::Path::new(install_path);
+    for fallback_name in &["icon.ico", "game.ico"] {
+        let candidate = install_dir.join(fallback_name);
+        if candidate.exists() && candidate.is_file() {
+            return Some(candidate.to_string_lossy().to_string());
+        }
+    }
+
+    None
+}
+
+fn create_desktop_shortcut_internal(game_id: &str, install_path: &str, exe_filename: &str, title: &str, icon_filename: Option<&str>) -> bool {
     if let Some((target_exe, working_dir)) = resolve_target_executable(install_path, exe_filename) {
         let clean_title = title.replace(|c: char| ['\\', '/', ':', '*', '?', '"', '<', '>', '|'].contains(&c), "");
         let clean_title = clean_title.trim();
         let final_title = if clean_title.is_empty() { game_id } else { clean_title };
+        let custom_icon = resolve_icon_path(install_path, &target_exe, icon_filename).unwrap_or_default();
 
         let ps_script = format!(
             "$WshShell = New-Object -ComObject WScript.Shell;\n\
@@ -1050,7 +1167,10 @@ fn create_desktop_shortcut_internal(game_id: &str, install_path: &str, exe_filen
              $Shortcut = $WshShell.CreateShortcut($shortcutPath);\n\
              $Shortcut.TargetPath = '{target_exe}';\n\
              $Shortcut.WorkingDirectory = '{working_dir}';\n\
-             if ($steamIcon -and (Test-Path $steamIcon)) {{\n\
+             $customIcon = '{custom_icon}';\n\
+             if ($customIcon -and (Test-Path $customIcon)) {{\n\
+                 $Shortcut.IconLocation = \"$customIcon,0\";\n\
+             }} elseif ($steamIcon -and (Test-Path $steamIcon)) {{\n\
                  $Shortcut.IconLocation = \"$steamIcon,0\";\n\
              }} else {{\n\
                  $Shortcut.IconLocation = '{target_exe},0';\n\
@@ -1060,7 +1180,8 @@ fn create_desktop_shortcut_internal(game_id: &str, install_path: &str, exe_filen
             clean_title = clean_title.replace("'", "''"),
             final_title = final_title.replace("'", "''"),
             target_exe = target_exe.replace("'", "''"),
-            working_dir = working_dir.replace("'", "''")
+            working_dir = working_dir.replace("'", "''"),
+            custom_icon = custom_icon.replace("'", "''")
         );
 
         let utf16: Vec<u8> = ps_script.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
@@ -1084,6 +1205,249 @@ fn create_desktop_shortcut_internal(game_id: &str, install_path: &str, exe_filen
     }
     false
 }
+
+fn remove_desktop_shortcut_internal(game_id: &str, title: &str) -> bool {
+    let clean_title = title.replace(|c: char| ['\\', '/', ':', '*', '?', '"', '<', '>', '|'].contains(&c), "");
+    let clean_title = clean_title.trim();
+    let final_title = if clean_title.is_empty() { game_id } else { clean_title };
+
+    let ps_script = format!(
+        "$WshShell = New-Object -ComObject WScript.Shell;\n\
+         $desktopDirs = @(\n\
+             [System.Environment]::GetFolderPath([System.Environment+SpecialFolder]::Desktop),\n\
+             [System.Environment]::GetFolderPath([System.Environment+SpecialFolder]::DesktopDirectory),\n\
+             [System.Environment]::GetFolderPath([System.Environment+SpecialFolder]::CommonDesktopDirectory),\n\
+             [System.IO.Path]::Combine($env:USERPROFILE, 'Desktop'),\n\
+             [System.IO.Path]::Combine($env:PUBLIC, 'Desktop')\n\
+         ) | Where-Object {{ $_ -and (Test-Path $_) }} | Select-Object -Unique;\n\
+         foreach ($d in $desktopDirs) {{\n\
+             Get-ChildItem -Path $d -Filter '*.url' -ErrorAction SilentlyContinue | ForEach-Object {{\n\
+                 try {{\n\
+                     $content = Get-Content -LiteralPath $_.FullName -Raw -ErrorAction SilentlyContinue;\n\
+                     if ($content -match '{game_id}' -or $_.BaseName -eq '{clean_title}' -or $_.BaseName -eq '{final_title}' -or $_.BaseName -like '*{clean_title}*') {{\n\
+                         Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue;\n\
+                     }}\n\
+                 }} catch {{}}\n\
+             }};\n\
+             Get-ChildItem -Path $d -Filter '*.lnk' -ErrorAction SilentlyContinue | ForEach-Object {{\n\
+                 try {{\n\
+                     $sc = $WshShell.CreateShortcut($_.FullName);\n\
+                     if ($_.BaseName -eq '{clean_title}' -or $_.BaseName -eq '{final_title}' -or $sc.TargetPath -match '{clean_title}' -or $sc.TargetPath -match '{game_id}') {{\n\
+                         Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue;\n\
+                     }}\n\
+                 }} catch {{}}\n\
+             }};\n\
+         }};\n",
+        game_id = game_id.replace("'", "''"),
+        clean_title = clean_title.replace("'", "''"),
+        final_title = final_title.replace("'", "''")
+    );
+
+    let utf16: Vec<u8> = ps_script.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+    let encoded = base64_encode(&utf16);
+
+    let output = create_command("powershell")
+        .args(&["-NoProfile", "-NonInteractive", "-EncodedCommand", &encoded])
+        .output();
+
+    if let Ok(out) = output {
+        #[cfg(target_os = "windows")]
+        unsafe {
+            #[link(name = "shell32")]
+            extern "system" {
+                fn SHChangeNotify(wEventId: i32, uFlags: u32, dwItem1: *const std::ffi::c_void, dwItem2: *const std::ffi::c_void);
+            }
+            SHChangeNotify(0x08000000, 0x1000, std::ptr::null(), std::ptr::null());
+        }
+        return out.status.success();
+    }
+    false
+}
+
+fn save_game_patch_receipt(
+    app: &tauri::AppHandle,
+    receipt: &GamePatchReceipt,
+) {
+    if let Ok(json_str) = serde_json::to_string_pretty(receipt) {
+        // 1. Save in game install path or isolated path as .digi_patch_receipt.json
+        let target_dir = receipt.isolated_path.as_deref().unwrap_or(&receipt.install_path);
+        let game_receipt_path = std::path::Path::new(target_dir).join(".digi_patch_receipt.json");
+        let _ = std::fs::write(&game_receipt_path, json_str.as_bytes());
+
+        // 2. Save in %APPDATA%\diby\patches\<game_id>.json
+        let diby_patches = get_diby_dir(app).join("patches");
+        let _ = std::fs::create_dir_all(&diby_patches);
+        let diby_receipt_path = diby_patches.join(format!("{}.json", receipt.game_id));
+        let _ = std::fs::write(&diby_receipt_path, json_str.as_bytes());
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn create_ntfs_junction(link: &std::path::Path, target: &std::path::Path) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+    let output = std::process::Command::new("cmd")
+        .args(&[
+            "/c",
+            "mklink",
+            "/J",
+            &link.to_string_lossy(),
+            &target.to_string_lossy(),
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| format!("Failed to execute mklink: {}", e))?;
+
+    if !output.status.success() {
+        let err_msg = String::from_utf8_lossy(&output.stderr);
+        let out_msg = String::from_utf8_lossy(&output.stdout);
+        return Err(format!("mklink failed: {} {}", err_msg, out_msg));
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "windows"))]
+fn create_ntfs_junction(_link: &std::path::Path, _target: &std::path::Path) -> Result<(), String> {
+    Err("NTFS Junctions are only supported on Windows".to_string())
+}
+
+#[cfg(target_os = "windows")]
+fn remove_ntfs_junction(link: &std::path::Path) -> Result<(), String> {
+    if !link.exists() {
+        return Ok(());
+    }
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+    let output = std::process::Command::new("cmd")
+        .args(&[
+            "/c",
+            "rmdir",
+            &link.to_string_lossy(),
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| format!("Failed to execute rmdir on junction: {}", e))?;
+
+    if !output.status.success() {
+        let err_msg = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("rmdir junction failed: {}", err_msg));
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "windows"))]
+fn remove_ntfs_junction(_link: &std::path::Path) -> Result<(), String> {
+    Ok(())
+}
+
+fn setup_isolated_game_workspace(
+    install_path: &str,
+    isolated_folder_name: &str,
+    patch_extract_dir: Option<&std::path::Path>,
+    window: &tauri::Window,
+) -> Result<(std::path::PathBuf, Vec<String>), String> {
+    let original_path = std::path::Path::new(install_path);
+    if !original_path.exists() {
+        return Err(format!("ไม่พบโฟลเดอร์เกมต้นฉบับ: {}", install_path));
+    }
+
+    let parent = original_path.parent()
+        .ok_or_else(|| "ไม่พบ Parent Directory ของโฟลเดอร์เกม".to_string())?;
+
+    let isolated_path = parent.join(isolated_folder_name);
+    if !isolated_path.exists() {
+        std::fs::create_dir_all(&isolated_path)
+            .map_err(|e| format!("ไม่สามารถสร้างโฟลเดอร์แยก [{}] ได้: {}", isolated_folder_name, e))?;
+    }
+
+    let _ = window.emit("patch-progress", ProgressPayload {
+        status: "isolating".to_string(),
+        progress: 10,
+        message: format!("กำลังสร้างพื้นที่จำลองแยก [{}] (NTFS Directory Junctions)...", isolated_folder_name),
+    });
+
+    let mut created_junctions: Vec<String> = Vec::new();
+
+    // Iterate through items in original install_path
+    if let Ok(entries) = std::fs::read_dir(original_path) {
+        for entry in entries.flatten() {
+            let entry_path = entry.path();
+            let file_name = match entry_path.file_name() {
+                Some(n) => n.to_string_lossy().to_string(),
+                None => continue,
+            };
+
+            // Avoid copying or linking previous receipt files
+            if file_name == ".digi_patch_receipt.json" {
+                continue;
+            }
+
+            let dest_item_path = isolated_path.join(&file_name);
+
+            if entry_path.is_dir() {
+                // Check if patch touches this directory
+                let touched_by_patch = if let Some(p_dir) = patch_extract_dir {
+                    p_dir.join(&file_name).exists()
+                } else {
+                    false
+                };
+
+                if touched_by_patch {
+                    // Create real directory in isolated_path and junction subdirectories
+                    if !dest_item_path.exists() {
+                        let _ = std::fs::create_dir_all(&dest_item_path);
+                    }
+                    if let Ok(sub_entries) = std::fs::read_dir(&entry_path) {
+                        for sub_entry in sub_entries.flatten() {
+                            let sub_path = sub_entry.path();
+                            let sub_name = match sub_path.file_name() {
+                                Some(sn) => sn.to_string_lossy().to_string(),
+                                None => continue,
+                            };
+                            let sub_dest = dest_item_path.join(&sub_name);
+                            if sub_dest.exists() {
+                                continue;
+                            }
+                            let sub_touched = if let Some(p_dir) = patch_extract_dir {
+                                p_dir.join(&file_name).join(&sub_name).exists()
+                            } else {
+                                false
+                            };
+
+                            if sub_path.is_dir() && !sub_touched {
+                                if create_ntfs_junction(&sub_dest, &sub_path).is_ok() {
+                                    created_junctions.push(sub_dest.to_string_lossy().to_string());
+                                }
+                            } else if sub_path.is_file() && !sub_touched {
+                                let _ = std::fs::copy(&sub_path, &sub_dest);
+                            }
+                        }
+                    }
+                } else {
+                    // Directory is untouched by patch -> Create top-level Junction!
+                    if !dest_item_path.exists() {
+                        if create_ntfs_junction(&dest_item_path, &entry_path).is_ok() {
+                            created_junctions.push(dest_item_path.to_string_lossy().to_string());
+                        }
+                    } else {
+                        // Already exists from previous run, record it
+                        created_junctions.push(dest_item_path.to_string_lossy().to_string());
+                    }
+                }
+            } else if entry_path.is_file() {
+                // Top-level file: copy to isolated folder if not already exists
+                if !dest_item_path.exists() {
+                    let _ = std::fs::copy(&entry_path, &dest_item_path);
+                }
+            }
+        }
+    }
+
+    Ok((isolated_path, created_junctions))
+}
+
 
 fn score_game_install_directory(dir_path: &str, exe_filename: &str) -> i32 {
     let p = std::path::Path::new(dir_path);
@@ -1198,7 +1562,15 @@ fn get_game_install_path(game_id: &str, game_folder: &str, exe_filename: &str) -
     let library_paths = get_all_steam_library_paths();
     let mut found_any_manifest = false;
 
-    // 1. HIGHEST PRIORITY: Check appmanifest_<game_id>.acf in each Steam library (Official Steam State)
+    // 0. TOP PRIORITY: Check matching game_folder set from website across all libraries
+    if !clean_game_folder.is_empty() {
+        for lib in &library_paths {
+            let final_path = format!("{}\\steamapps\\common\\{}", lib, clean_game_folder);
+            add_candidate(final_path, 25_000);
+        }
+    }
+
+    // 1. PRIORITY 1: Check appmanifest_<game_id>.acf in each Steam library (Official Steam State)
     if !clean_game_id.is_empty() {
         for lib in &library_paths {
             let manifest_path = std::path::PathBuf::from(lib).join("steamapps").join(format!("appmanifest_{}.acf", clean_game_id));
@@ -1223,16 +1595,16 @@ fn get_game_install_path(game_id: &str, game_folder: &str, exe_filename: &str) -
                 // Also if game_folder is provided, check it in this ACF-verified library
                 if !clean_game_folder.is_empty() {
                     let full_path = format!("{}\\steamapps\\common\\{}", lib, clean_game_folder);
-                    add_candidate(full_path, 15_000);
+                    add_candidate(full_path, 25_000);
                 }
             }
         }
     }
 
     // If game_id is a numeric Steam AppID and NO manifest was found anywhere in Steam libraries,
-    // this means Steam has uninstalled the game! We should NOT fallback to leftover ghost folders.
+    // and no explicit game_folder was provided, this means Steam has uninstalled the game!
     let is_steam_appid = !clean_game_id.is_empty() && clean_game_id.chars().all(|c| c.is_digit(10));
-    if is_steam_appid && !found_any_manifest {
+    if is_steam_appid && !found_any_manifest && clean_game_folder.is_empty() {
         return None;
     }
 
@@ -1291,47 +1663,82 @@ fn get_game_install_path(game_id: &str, game_folder: &str, exe_filename: &str) -
 }
 
 #[tauri::command]
-fn check_game_installed(game_id: String) -> bool {
+fn check_game_installed(game_id: String, game_folder: Option<String>) -> bool {
     let clean_game_id = game_id.trim();
-    if clean_game_id.is_empty() {
+    let clean_game_folder = game_folder.as_deref().unwrap_or("").trim();
+    if clean_game_id.is_empty() && clean_game_folder.is_empty() {
         return false;
     }
     let library_paths = get_all_steam_library_paths();
-    for lib in &library_paths {
-        let manifest_path = std::path::PathBuf::from(lib)
-            .join("steamapps")
-            .join(format!("appmanifest_{}.acf", clean_game_id));
-        if manifest_path.exists() {
-            if let Ok(manifest_content) = std::fs::read_to_string(&manifest_path) {
-                for line in manifest_content.lines() {
-                    let trimmed = line.trim();
-                    if trimmed.starts_with("\"installdir\"") {
-                        let parts: Vec<&str> = trimmed.split('"').collect();
-                        if parts.len() >= 4 {
-                            let installdir = parts[3].trim();
-                            if !installdir.is_empty() {
-                                let full_path = std::path::PathBuf::from(lib)
-                                    .join("steamapps")
-                                    .join("common")
-                                    .join(installdir);
-                                if full_path.exists() {
-                                    return true;
-                                }
+
+    // 1. HIGHEST PRIORITY: If game_folder was specified on website, verify it directly in steamapps/common
+    if !clean_game_folder.is_empty() {
+        for lib in &library_paths {
+            let common_path = std::path::PathBuf::from(lib).join("steamapps").join("common");
+            let target_path = common_path.join(clean_game_folder);
+            if target_path.exists() && target_path.is_dir() {
+                return true;
+            }
+            // Case-insensitive check
+            if common_path.exists() {
+                if let Ok(entries) = std::fs::read_dir(&common_path) {
+                    for entry in entries.flatten() {
+                        if let Some(name) = entry.file_name().to_str() {
+                            if name.eq_ignore_ascii_case(clean_game_folder) && entry.path().is_dir() {
+                                return true;
                             }
                         }
                     }
                 }
             }
-            return true;
+        }
+    }
+
+    // 2. PRIORITY 2: Check official Steam appmanifest_<game_id>.acf
+    if !clean_game_id.is_empty() {
+        for lib in &library_paths {
+            let manifest_path = std::path::PathBuf::from(lib)
+                .join("steamapps")
+                .join(format!("appmanifest_{}.acf", clean_game_id));
+            if manifest_path.exists() {
+                if let Ok(manifest_content) = std::fs::read_to_string(&manifest_path) {
+                    for line in manifest_content.lines() {
+                        let trimmed = line.trim();
+                        if trimmed.starts_with("\"installdir\"") {
+                            let parts: Vec<&str> = trimmed.split('"').collect();
+                            if parts.len() >= 4 {
+                                let installdir = parts[3].trim();
+                                if !installdir.is_empty() {
+                                    let full_path = std::path::PathBuf::from(lib)
+                                        .join("steamapps")
+                                        .join("common")
+                                        .join(installdir);
+                                    if full_path.exists() {
+                                        return true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                return true;
+            }
         }
     }
     false
 }
 
 #[tauri::command]
-fn create_desktop_shortcut(game_id: String, exe_filename: String, title: String) -> bool {
-    if let Some(install_path) = get_game_install_path(&game_id, "", &exe_filename) {
-        return create_desktop_shortcut_internal(&game_id, &install_path, &exe_filename, &title);
+fn create_desktop_shortcut(
+    game_id: String,
+    exe_filename: String,
+    title: String,
+    game_folder: Option<String>,
+    icon_filename: Option<String>,
+) -> bool {
+    let folder = game_folder.as_deref().unwrap_or("");
+    if let Some(install_path) = get_game_install_path(&game_id, folder, &exe_filename) {
+        return create_desktop_shortcut_internal(&game_id, &install_path, &exe_filename, &title, icon_filename.as_deref());
     }
     false
 }
@@ -1502,10 +1909,25 @@ async fn install_patch(
     profile_sync_enabled: Option<bool>,
     profile_sync_file: Option<String>,
     profile_sync_key: Option<String>,
+    icon_filename: Option<String>,
+    isolate_folder: Option<bool>,
+    isolated_folder_name: Option<String>,
 ) -> Result<String, String> {
     let install_path = match get_game_install_path(&game_id, &game_folder, &exe_filename) {
         Some(path) => path,
         None => return Err(format!("ไม่พบโฟลเดอร์ติดตั้งของเกม [{}] กรุณาติดตั้งเกมจาก Steam ก่อนทำการติดตั้ง Patch", title)),
+    };
+
+    let should_isolate = isolate_folder.unwrap_or(false);
+    let iso_folder_name = if should_isolate {
+        let trimmed = isolated_folder_name.as_deref().unwrap_or("").trim();
+        if !trimmed.is_empty() {
+            trimmed.to_string()
+        } else {
+            format!("{} (Isolated)", &title)
+        }
+    } else {
+        String::new()
     };
 
     let _ = window.emit("patch-progress", ProgressPayload {
@@ -1518,10 +1940,16 @@ async fn install_patch(
     let download_url_clone = download_url.clone();
     let game_id_clone = game_id.clone();
     let install_path_clone = install_path.clone();
+    let iso_folder_name_clone = iso_folder_name.clone();
+
+    let mut all_installed_files: Vec<String> = Vec::new();
+    let mut all_extra_targets: Vec<String> = Vec::new();
+    let mut effective_target_dir = install_path.clone();
+    let mut junctions_created: Vec<String> = Vec::new();
 
     // 1. Download & Extract main patch (if not empty)
     if !download_url_clone.is_empty() {
-        let res = tauri::async_runtime::spawn_blocking(move || {
+        let res = tauri::async_runtime::spawn_blocking(move || -> Result<(Vec<String>, Option<String>, Vec<String>), String> {
             let bytes = download_with_progress(&download_url_clone, |pct| {
                 let _ = window_clone.emit("patch-progress", ProgressPayload {
                     status: "downloading".to_string(),
@@ -1540,13 +1968,28 @@ async fn install_patch(
             let extract_dir = temp_dir.join("extracted");
             extract_zip(&bytes, &extract_dir)?;
 
+            let mut extracted_files: Vec<String> = Vec::new();
+            collect_relative_files(&extract_dir, "", &mut extracted_files);
+
+            let (target_dir_to_use, created_j) = if should_isolate {
+                let (iso_p, j_list) = setup_isolated_game_workspace(
+                    &install_path_clone,
+                    &iso_folder_name_clone,
+                    Some(&extract_dir),
+                    &window_clone,
+                )?;
+                (iso_p.to_string_lossy().to_string(), j_list)
+            } else {
+                (install_path_clone.clone(), Vec::new())
+            };
+
             let _ = window_clone.emit("patch-progress", ProgressPayload {
                 status: "copying".to_string(),
                 progress: 100,
                 message: "กำลังติดตั้งตัว Patch ลงในเครื่อง...".to_string(),
             });
 
-            if let Err(e) = copy_dir_all(&extract_dir, &install_path_clone) {
+            if let Err(e) = copy_dir_all(&extract_dir, &target_dir_to_use) {
                 let _ = std::fs::remove_dir_all(&temp_dir);
                 return Err(if e.kind() == std::io::ErrorKind::PermissionDenied {
                     "การติดตั้งล้มเหลว: ถูกปฏิเสธการเข้าถึงโฟลเดอร์ (กรุณาอนุญาตแอปใน Windows Defender หรือรันโปรแกรมด้วยสิทธิ์ Administrator)".to_string()
@@ -1555,17 +1998,36 @@ async fn install_patch(
                 });
             }
             let _ = std::fs::remove_dir_all(&temp_dir);
-            Ok(())
+            Ok((extracted_files, if should_isolate { Some(target_dir_to_use) } else { None }, created_j))
         }).await.map_err(|e| format!("Task failed: {}", e))?;
-        res?;
+        let (files, iso_target, j_list) = res?;
+        all_installed_files.extend(files);
+        if let Some(target) = iso_target {
+            effective_target_dir = target;
+        }
+        junctions_created.extend(j_list);
+    } else if should_isolate {
+        let (iso_p, j_list) = setup_isolated_game_workspace(
+            &install_path,
+            &iso_folder_name,
+            None,
+            &window,
+        )?;
+        effective_target_dir = iso_p.to_string_lossy().to_string();
+        junctions_created.extend(j_list);
     }
 
     // 2. Extra Files
     if let Some(files) = extra_files {
         for (idx, file) in files.iter().enumerate() {
+            let mut expanded_target = expand_env_vars(&file.target_path);
+            if should_isolate && expanded_target.starts_with(&install_path) {
+                expanded_target = expanded_target.replacen(&install_path, &effective_target_dir, 1);
+            }
+            all_extra_targets.push(expanded_target.clone());
+
             let window_clone = window.clone();
             let file_url = file.download_url.clone();
-            let target_path_str = file.target_path.clone();
             let game_id_clone = game_id.clone();
             
             let res = tauri::async_runtime::spawn_blocking(move || {
@@ -1583,7 +2045,6 @@ async fn install_patch(
                     });
                 })?;
 
-                let expanded_target = expand_env_vars(&target_path_str);
                 let temp_dir = std::env::temp_dir().join(format!("DigiManagerExtra_{}_{}", game_id_clone, idx));
                 let extract_dir = temp_dir.join("extracted");
                 extract_zip(&bytes, &extract_dir)?;
@@ -1615,7 +2076,7 @@ async fn install_patch(
             let clean_rel = rel_file.trim().replace("/", "\\");
             let clean_rel = clean_rel.trim_start_matches('\\');
             if !clean_rel.is_empty() {
-                let target_file_path = std::path::Path::new(&install_path).join(clean_rel);
+                let target_file_path = std::path::Path::new(&effective_target_dir).join(clean_rel);
                 if let Some(profile_name) = get_steam_profile_display_name() {
                     let _ = window.emit("patch-progress", ProgressPayload {
                         status: "syncing_profile".to_string(),
@@ -1708,16 +2169,277 @@ async fn install_patch(
             message: "กำลังสร้าง Shortcut บน Desktop...".to_string(),
         });
         
-        create_desktop_shortcut_internal(&game_id, &install_path, &exe_filename, &title);
+        create_desktop_shortcut_internal(&game_id, &effective_target_dir, &exe_filename, &title, icon_filename.as_deref());
     }
     
+    let shortcut_title = if create_shortcut && !exe_filename.is_empty() {
+        Some(title.clone())
+    } else {
+        None
+    };
+
+    let receipt = GamePatchReceipt {
+        game_id: game_id.clone(),
+        install_path: install_path.clone(),
+        files: all_installed_files,
+        extra_files: all_extra_targets,
+        shortcut_title,
+        timestamp: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0),
+        is_isolated: if should_isolate { Some(true) } else { None },
+        isolated_path: if should_isolate { Some(effective_target_dir.clone()) } else { None },
+        junctions: if should_isolate { Some(junctions_created) } else { None },
+    };
+    save_game_patch_receipt(&window.app_handle(), &receipt);
+
     let _ = window.emit("patch-progress", ProgressPayload {
         status: "success".to_string(),
         progress: 100,
-        message: "ติดตั้ง Patch เรียบร้อยแล้ว!".to_string(),
+        message: if should_isolate {
+            format!("สร้างและติดตั้งในโฟลเดอร์แยก [{}] สำเร็จแล้ว!", iso_folder_name)
+        } else {
+            "ติดตั้ง Patch เรียบร้อยแล้ว!".to_string()
+        },
     });
     
-    Ok(install_path)
+    Ok(effective_target_dir)
+}
+
+#[tauri::command]
+async fn uninstall_game_patch(
+    app: tauri::AppHandle,
+    window: tauri::Window,
+    game_id: String,
+    download_url: Option<String>,
+    game_folder: String,
+    exe_filename: String,
+    title: String,
+    extra_files: Option<Vec<ExtraFilePatch>>,
+) -> Result<usize, String> {
+    // 1. Try finding install path via game install detector
+    let mut resolved_install_path = get_game_install_path(&game_id, &game_folder, &exe_filename);
+
+    // If detector couldn't find path, check if receipt in diby has the path
+    if resolved_install_path.is_none() {
+        let diby_receipt_path = get_diby_dir(&app).join("patches").join(format!("{}.json", game_id));
+        if diby_receipt_path.exists() {
+            if let Ok(receipt_str) = std::fs::read_to_string(&diby_receipt_path) {
+                if let Ok(receipt) = serde_json::from_str::<GamePatchReceipt>(&receipt_str) {
+                    if let Some(ref iso_path) = receipt.isolated_path {
+                        if std::path::Path::new(iso_path).exists() {
+                            resolved_install_path = Some(iso_path.clone());
+                        }
+                    }
+                    if resolved_install_path.is_none() && std::path::Path::new(&receipt.install_path).exists() {
+                        resolved_install_path = Some(receipt.install_path);
+                    }
+                }
+            }
+        }
+    }
+
+    let install_path = match resolved_install_path {
+        Some(path) => path,
+        None => return Err(format!("ไม่พบโฟลเดอร์ติดตั้งของเกม [{}] กรุณาตรวจสอบว่าเกมติดตั้งอยู่หรือไม่", title)),
+    };
+
+    let _ = window.emit("patch-progress", ProgressPayload {
+        status: "preparing_uninstall".to_string(),
+        progress: 15,
+        message: "กำลังตรวจสอบไฟล์ Patch เพื่อเตรียมถอนการติดตั้ง...".to_string(),
+    });
+
+    let app_clone = app.clone();
+    let game_id_clone = game_id.clone();
+    let install_path_clone = install_path.clone();
+    let download_url_clone = download_url.clone().unwrap_or_default();
+    let extra_files_clone = extra_files.clone();
+    let title_clone = title.clone();
+    let window_clone = window.clone();
+
+    let res = tauri::async_runtime::spawn_blocking(move || -> Result<usize, String> {
+        let mut files_to_delete: Vec<String> = Vec::new();
+        let mut extra_to_delete: Vec<String> = Vec::new();
+        let mut shortcut_to_delete: Option<String> = Some(title_clone.clone());
+        let mut is_isolated_receipt = false;
+        let mut isolated_path_opt: Option<String> = None;
+        let mut junctions_to_remove: Vec<String> = Vec::new();
+
+        // 1. Try reading receipt from install_path or AppData/diby/patches
+        let game_receipt_path = std::path::Path::new(&install_path_clone).join(".digi_patch_receipt.json");
+        let diby_receipt_path = get_diby_dir(&app_clone).join("patches").join(format!("{}.json", game_id_clone));
+
+        let mut found_receipt = false;
+        let receipt_opt = if diby_receipt_path.exists() {
+            std::fs::read_to_string(&diby_receipt_path).ok()
+        } else if game_receipt_path.exists() {
+            std::fs::read_to_string(&game_receipt_path).ok()
+        } else {
+            None
+        };
+
+        if let Some(receipt_str) = receipt_opt {
+            if let Ok(receipt) = serde_json::from_str::<GamePatchReceipt>(&receipt_str) {
+                files_to_delete = receipt.files;
+                extra_to_delete = receipt.extra_files;
+                if receipt.shortcut_title.is_some() {
+                    shortcut_to_delete = receipt.shortcut_title;
+                }
+                if receipt.is_isolated == Some(true) {
+                    is_isolated_receipt = true;
+                    isolated_path_opt = receipt.isolated_path;
+                    junctions_to_remove = receipt.junctions.unwrap_or_default();
+                }
+                found_receipt = true;
+            }
+        }
+
+        // If isolated workspace: Unlink junctions and clean isolated directory safely
+        if is_isolated_receipt {
+            let _ = window_clone.emit("patch-progress", ProgressPayload {
+                status: "unlinking".to_string(),
+                progress: 40,
+                message: "กำลังถอนการเชื่อมต่อโฟลเดอร์จำลอง (Unlink NTFS Junctions)...".to_string(),
+            });
+
+            // 1. Remove all recorded junctions safely using rmdir (never touches target files)
+            for j_path in junctions_to_remove {
+                let _ = remove_ntfs_junction(std::path::Path::new(&j_path));
+            }
+
+            // 2. Remove isolated directory
+            if let Some(ref iso_path_str) = isolated_path_opt {
+                let iso_path = std::path::Path::new(iso_path_str);
+                if iso_path.exists() {
+                    let _ = window_clone.emit("patch-progress", ProgressPayload {
+                        status: "removing_isolated".to_string(),
+                        progress: 70,
+                        message: "กำลังลบโฟลเดอร์จำลอง...".to_string(),
+                    });
+                    let _ = std::fs::remove_dir_all(iso_path);
+                }
+            }
+
+            // 3. Delete extra files
+            for extra_path in extra_to_delete {
+                let path = std::path::Path::new(&extra_path);
+                if path.exists() {
+                    if path.is_file() {
+                        let _ = std::fs::remove_file(path);
+                    } else if path.is_dir() {
+                        let _ = std::fs::remove_dir_all(path);
+                    }
+                }
+            }
+
+            // 4. Delete desktop shortcut
+            let shortcut_title_str = shortcut_to_delete.as_deref().unwrap_or(&title_clone);
+            remove_desktop_shortcut_internal(&game_id_clone, shortcut_title_str);
+
+            // 5. Delete receipt files
+            let _ = std::fs::remove_file(&game_receipt_path);
+            let _ = std::fs::remove_file(&diby_receipt_path);
+
+            let _ = window_clone.emit("patch-progress", ProgressPayload {
+                status: "success".to_string(),
+                progress: 100,
+                message: "ถอนการติดตั้งและลบโฟลเดอร์จำลองสำเร็จแล้ว! ไฟล์เกมหลักใน Steam ปลอดภัย 100%".to_string(),
+            });
+
+            return Ok(1);
+        }
+
+        // 2. Fallback if no receipt found: inspect patch ZIP from download_url
+        if !found_receipt && !download_url_clone.is_empty() {
+            let _ = window_clone.emit("patch-progress", ProgressPayload {
+                status: "analyzing_zip".to_string(),
+                progress: 30,
+                message: "ไม่พบประวัติในเครื่อง กำลังดึงรายชื่อไฟล์จาก Patch ต้นฉบับ...".to_string(),
+            });
+
+            if let Ok(bytes) = download_with_progress(&download_url_clone, |_| {}) {
+                let cursor = std::io::Cursor::new(bytes);
+                if let Ok(mut archive) = zip::ZipArchive::new(cursor) {
+                    for i in 0..archive.len() {
+                        if let Ok(file) = archive.by_index(i) {
+                            if file.is_file() {
+                                files_to_delete.push(file.name().to_string());
+                            }
+                        }
+                    }
+                }
+            }
+
+            if let Some(extras) = extra_files_clone {
+                for ext in extras {
+                    extra_to_delete.push(expand_env_vars(&ext.target_path));
+                }
+            }
+        }
+
+        // 3. Delete files from install_path
+        let total_files = files_to_delete.len();
+        let mut deleted_count = 0;
+
+
+        for (idx, rel_file) in files_to_delete.iter().enumerate() {
+            let clean_rel = rel_file.trim().replace("/", "\\");
+            let clean_rel = clean_rel.trim_start_matches('\\');
+            if clean_rel.is_empty() || clean_rel.contains("..") {
+                continue;
+            }
+
+            let target_path = std::path::Path::new(&install_path_clone).join(clean_rel);
+            if target_path.exists() && target_path.is_file() {
+                if let Ok(metadata) = target_path.metadata() {
+                    let mut perms = metadata.permissions();
+                    perms.set_readonly(false);
+                    let _ = std::fs::set_permissions(&target_path, perms);
+                }
+                if std::fs::remove_file(&target_path).is_ok() {
+                    deleted_count += 1;
+                }
+            }
+
+            if total_files > 0 && idx % 3 == 0 {
+                let pct = 35 + ((idx * 50) / total_files);
+                let _ = window_clone.emit("patch-progress", ProgressPayload {
+                    status: "deleting_files".to_string(),
+                    progress: pct as i32,
+                    message: format!("กำลังล้างไฟล์ Patch... ({}/{})", idx + 1, total_files),
+                });
+            }
+        }
+
+        // 4. Delete extra files
+        for extra_path in extra_to_delete {
+            let path = std::path::Path::new(&extra_path);
+            if path.exists() {
+                if path.is_file() {
+                    let _ = std::fs::remove_file(path);
+                } else if path.is_dir() {
+                    let _ = std::fs::remove_dir_all(path);
+                }
+            }
+        }
+
+        // 5. Delete desktop shortcut
+        let shortcut_title_str = shortcut_to_delete.as_deref().unwrap_or(&title_clone);
+        remove_desktop_shortcut_internal(&game_id_clone, shortcut_title_str);
+
+        // 6. Delete receipt files
+        let _ = std::fs::remove_file(&game_receipt_path);
+        let _ = std::fs::remove_file(&diby_receipt_path);
+
+        let _ = window_clone.emit("patch-progress", ProgressPayload {
+            status: "success".to_string(),
+            progress: 100,
+            message: "ถอนการติดตั้ง Patch สำเร็จแล้ว!".to_string(),
+        });
+
+        Ok(deleted_count)
+    }).await.map_err(|e| format!("Task failed: {}", e))?;
+
+    res
 }
 
 #[derive(serde::Serialize, Clone)]
@@ -2706,6 +3428,7 @@ async fn fix_game_error54(
     game_id: String,
     game_folder: Option<String>,
     exe_path: Option<String>,
+    exe_paths: Option<Vec<String>>,
     tool_url: Option<String>,
 ) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -2731,16 +3454,63 @@ async fn fix_game_error54(
             return Err("โฟลเดอร์ติดตั้งเกมไม่มีอยู่จริง".to_string());
         }
 
-        // 2. Locate target .exe
-        let custom_exe_opt = exe_path.as_deref().filter(|s| !s.trim().is_empty());
-        let target_exe = match find_game_executable(&install_path, custom_exe_opt) {
-            Some(p) => p,
-            None => {
-                return Err("ไม่พบไฟล์ .exe สำหรับเข้าเกมในโฟลเดอร์เกม กรุณาตรวจสอบการติดตั้ง".to_string());
+        // 2. Collect requested executable targets
+        let mut requested_targets: Vec<String> = Vec::new();
+        if let Some(list) = exe_paths {
+            for item in list {
+                let s = item.trim().to_string();
+                if !s.is_empty() && !requested_targets.contains(&s) {
+                    requested_targets.push(s);
+                }
             }
-        };
+        }
+        if requested_targets.is_empty() {
+            if let Some(single) = exe_path {
+                let s = single.trim().to_string();
+                if !s.is_empty() {
+                    requested_targets.push(s);
+                }
+            }
+        }
 
-        let target_exe_name = target_exe.file_name().unwrap_or_default().to_string_lossy().to_string();
+        struct TargetExeItem {
+            path: std::path::PathBuf,
+            name: String,
+        }
+
+        let mut targets_to_process: Vec<TargetExeItem> = Vec::new();
+        let mut missing_targets: Vec<String> = Vec::new();
+
+        if requested_targets.is_empty() {
+            // Auto-detect single executable
+            match find_game_executable(&install_path, None) {
+                Some(p) => {
+                    let name = p.file_name().unwrap_or_default().to_string_lossy().to_string();
+                    targets_to_process.push(TargetExeItem { path: p, name });
+                }
+                None => {
+                    return Err("ไม่พบไฟล์ .exe สำหรับเข้าเกมในโฟลเดอร์เกม กรุณาตรวจสอบการติดตั้ง".to_string());
+                }
+            }
+        } else {
+            for req in &requested_targets {
+                match find_game_executable(&install_path, Some(req)) {
+                    Some(p) => {
+                        let name = p.file_name().unwrap_or_default().to_string_lossy().to_string();
+                        if !targets_to_process.iter().any(|t| t.path == p) {
+                            targets_to_process.push(TargetExeItem { path: p, name });
+                        }
+                    }
+                    None => {
+                        missing_targets.push(req.clone());
+                    }
+                }
+            }
+
+            if targets_to_process.is_empty() {
+                return Err(format!("ไม่พบไฟล์ .exe ที่ระบุไว้ในโฟลเดอร์เกม: {}", requested_targets.join(", ")));
+            }
+        }
 
         // 3. Locate or download Steamless DRM fixer tool
         let diby_dir = get_diby_dir(&app);
@@ -2806,104 +3576,105 @@ async fn fix_game_error54(
             }
         };
 
-        // 4. Run Steamless CLI on the target executable
-        let _ = window.emit("error54-progress", Error54ProgressPayload {
-            status: "unpacking_drm".to_string(),
-            progress: 75,
-            message: "กำลังดำเนินการแก้ไข...".to_string(),
-        });
+        // 4. Process all target executables in sequence
+        let total = targets_to_process.len();
+        let mut results_summary: Vec<String> = Vec::new();
 
-        let target_exe_str = target_exe.to_string_lossy().to_string();
-        let parent_dir = target_exe.parent().unwrap_or(&install_path);
-
-        let output = create_command(steamless_cli.to_str().unwrap_or("Steamless.CLI.exe"))
-            .current_dir(parent_dir)
-            .args(&["--quiet", "--keep-bind", &target_exe_str])
-            .output();
-
-        let unpacked_exe = target_exe.with_extension("exe.unpacked.exe");
-        let unpacked_exe_alt = std::path::PathBuf::from(format!("{}.unpacked.exe", target_exe_str));
-
-        let final_unpacked = if unpacked_exe.exists() {
-            Some(unpacked_exe)
-        } else if unpacked_exe_alt.exists() {
-            Some(unpacked_exe_alt)
-        } else {
-            None
-        };
-
-        let result = if let Some(unpacked_path) = final_unpacked {
+        for (idx, target_item) in targets_to_process.iter().enumerate() {
+            let pct = 70 + (((idx + 1) * 25) / total);
             let _ = window.emit("error54-progress", Error54ProgressPayload {
-                status: "swapping_files".to_string(),
-                progress: 90,
-                message: "กำลังสำรองไฟล์ต้นฉบับ...".to_string(),
-            });
-
-            let bak_path = target_exe.with_extension("exe.bak");
-            let bak_path_alt = std::path::PathBuf::from(format!("{}.bak", target_exe_str));
-            let effective_bak = if !bak_path.exists() { bak_path } else { bak_path_alt };
-
-            // Backup original file if no backup exists yet
-            if !effective_bak.exists() {
-                let _ = std::fs::copy(&target_exe, &effective_bak);
-            }
-
-            // Remove original target exe & replace with unpacked
-            if let Ok(metadata) = target_exe.metadata() {
-                let mut perms = metadata.permissions();
-                #[allow(clippy::permissions_set_readonly_false)]
-                perms.set_readonly(false);
-                let _ = std::fs::set_permissions(&target_exe, perms);
-            }
-
-            let _ = std::fs::remove_file(&target_exe);
-            let rename_res = std::fs::rename(&unpacked_path, &target_exe);
-            if rename_res.is_err() {
-                // Fallback: copy then remove
-                let _ = std::fs::copy(&unpacked_path, &target_exe);
-                let _ = std::fs::remove_file(&unpacked_path);
-            }
-
-            let _ = window.emit("error54-progress", Error54ProgressPayload {
-                status: "success".to_string(),
-                progress: 100,
-                message: "แก้ไข Error 54 สำเร็จเรียบร้อยแล้ว!".to_string(),
-            });
-
-            Ok(format!("แก้ไข Error 54 สำเร็จแล้ว!\n\nไฟล์เกม [{}] ได้รับการแก้ไขเรียบร้อยและพร้อมเข้าเล่นทันที (สำรองไฟล์ต้นฉบับเป็น .bak เรียบร้อยแล้ว)", target_exe_name))
-        } else {
-            let bak_path = std::path::PathBuf::from(format!("{}.bak", target_exe_str));
-            let bak_path_alt = target_exe.with_extension("exe.bak");
-            if bak_path.exists() || bak_path_alt.exists() {
-                let _ = window.emit("error54-progress", Error54ProgressPayload {
-                    status: "success".to_string(),
-                    progress: 100,
-                    message: "เกมเคยได้รับการแก้ไขแล้ว สามารถเข้าเล่นได้เลย".to_string(),
-                });
-                Ok(format!("เกม [{}] เคยได้รับการแก้ไขแล้ว สามารถเข้าเล่นได้เลย", target_exe_name))
-            } else {
-                let err_out = output.map(|o| String::from_utf8_lossy(&o.stderr).to_string()).unwrap_or_default();
-                let _ = window.emit("error54-progress", Error54ProgressPayload {
-                    status: "success".to_string(),
-                    progress: 100,
-                    message: "ตรวจสอบไฟล์เกมเรียบร้อย".to_string(),
-                });
-                if err_out.contains("not packed") || err_out.contains("No plugins unpacked") || err_out.is_empty() {
-                    Ok(format!("ไฟล์เกม [{}] ได้รับการแก้ไขเรียบร้อยแล้ว และพร้อมเข้าเล่นทันที", target_exe_name))
+                status: "unpacking_drm".to_string(),
+                progress: pct as i32,
+                message: if total > 1 {
+                    format!("กำลังปลดล็อก ({}/{}): {}", idx + 1, total, target_item.name)
                 } else {
-                    Ok(format!("ประมวลผลไฟล์เกม [{}] เรียบร้อย\n{}", target_exe_name, err_out.trim()))
+                    format!("กำลังปลดล็อก: {}", target_item.name)
+                },
+            });
+
+            let target_exe = &target_item.path;
+            let target_exe_str = target_exe.to_string_lossy().to_string();
+            let parent_dir = target_exe.parent().unwrap_or(&install_path);
+
+            let output = create_command(steamless_cli.to_str().unwrap_or("Steamless.CLI.exe"))
+                .current_dir(parent_dir)
+                .args(&["--quiet", "--keep-bind", &target_exe_str])
+                .output();
+
+            let unpacked_exe = target_exe.with_extension("exe.unpacked.exe");
+            let unpacked_exe_alt = std::path::PathBuf::from(format!("{}.unpacked.exe", target_exe_str));
+
+            let final_unpacked = if unpacked_exe.exists() {
+                Some(unpacked_exe)
+            } else if unpacked_exe_alt.exists() {
+                Some(unpacked_exe_alt)
+            } else {
+                None
+            };
+
+            if let Some(unpacked_path) = final_unpacked {
+                let bak_path = target_exe.with_extension("exe.bak");
+                let bak_path_alt = std::path::PathBuf::from(format!("{}.bak", target_exe_str));
+                let effective_bak = if !bak_path.exists() { bak_path } else { bak_path_alt };
+
+                // Backup original file if no backup exists yet
+                if !effective_bak.exists() {
+                    let _ = std::fs::copy(target_exe, &effective_bak);
+                }
+
+                // Remove original target exe & replace with unpacked
+                if let Ok(metadata) = target_exe.metadata() {
+                    let mut perms = metadata.permissions();
+                    #[allow(clippy::permissions_set_readonly_false)]
+                    perms.set_readonly(false);
+                    let _ = std::fs::set_permissions(target_exe, perms);
+                }
+
+                let _ = std::fs::remove_file(target_exe);
+                let rename_res = std::fs::rename(&unpacked_path, target_exe);
+                if rename_res.is_err() {
+                    let _ = std::fs::copy(&unpacked_path, target_exe);
+                    let _ = std::fs::remove_file(&unpacked_path);
+                }
+
+                results_summary.push(format!("• [{}] ปลดล็อกสำเร็จและสำรองไฟล์ .bak เรียบร้อย", target_item.name));
+            } else {
+                let bak_path = std::path::PathBuf::from(format!("{}.bak", target_exe_str));
+                let bak_path_alt = target_exe.with_extension("exe.bak");
+                if bak_path.exists() || bak_path_alt.exists() {
+                    results_summary.push(format!("• [{}] เคยได้รับการแก้ไขแล้ว (พร้อมเล่น)", target_item.name));
+                } else {
+                    let err_out = output.map(|o| String::from_utf8_lossy(&o.stderr).to_string()).unwrap_or_default();
+                    if err_out.contains("not packed") || err_out.contains("No plugins unpacked") || err_out.is_empty() {
+                        results_summary.push(format!("• [{}] ตรวจสอบแล้วไม่พบ DRM ที่ต้องปลดล็อก (พร้อมเล่น)", target_item.name));
+                    } else {
+                        results_summary.push(format!("• [{}] ดำเนินการแล้ว: {}", target_item.name, err_out.trim()));
+                    }
                 }
             }
-        };
 
-        // 5. Cleanup Steamless tools & temp files only (keep .bak)
+            // Clean per-file temporary outputs
+            let _ = std::fs::remove_file(parent_dir.join("Steamless.CLI.log"));
+            let _ = std::fs::remove_file(parent_dir.join("Steamless.log"));
+            let _ = std::fs::remove_file(target_exe.with_extension("exe.unpacked.exe"));
+            let _ = std::fs::remove_file(std::path::PathBuf::from(format!("{}.unpacked.exe", target_exe_str)));
+        }
+
+        // 5. Cleanup Steamless tools & temp files
         cleanup_tools_dir();
-        let _ = std::fs::remove_file(parent_dir.join("Steamless.CLI.log"));
-        let _ = std::fs::remove_file(parent_dir.join("Steamless.log"));
-        let _ = std::fs::remove_file(target_exe.with_extension("exe.unpacked.exe"));
-        let _ = std::fs::remove_file(std::path::PathBuf::from(format!("{}.unpacked.exe", target_exe_str)));
 
-        result
+        let _ = window.emit("error54-progress", Error54ProgressPayload {
+            status: "success".to_string(),
+            progress: 100,
+            message: "แก้ไข Error 54 สำเร็จเรียบร้อยแล้ว!".to_string(),
+        });
+
+        let mut final_msg = format!("แก้ไข Error 54 สำเร็จแล้ว!\n\nไฟล์ที่ดำเนินการ:\n{}", results_summary.join("\n"));
+        if !missing_targets.is_empty() {
+            final_msg.push_str(&format!("\n\n(ข้ามไฟล์ที่ไม่พบในเครื่อง: {})", missing_targets.join(", ")));
+        }
+
+        Ok(final_msg)
     }).await.map_err(|e| format!("เกิดข้อผิดพลาดในการทำงาน: {}", e))?
 }
 
@@ -2989,6 +3760,11 @@ pub fn run() {
                 }
             }
 
+            // 4. Pre-warm Steam library paths cache in background thread for 0ms instant modal response
+            std::thread::spawn(|| {
+                let _ = get_all_steam_library_paths();
+            });
+
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -3033,7 +3809,9 @@ pub fn run() {
             resolve_remote_endpoint,
             open_steam_uri,
             fix_game_error54,
-            check_game_installed
+            check_game_installed,
+            check_game_manifests_installed,
+            uninstall_game_patch
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

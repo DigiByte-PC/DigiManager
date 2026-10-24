@@ -17,7 +17,8 @@ export const GameContextMenu: React.FC = () => {
     toggleFavorite,
     handleRemoveFromSteam,
     handleClearGameCache,
-    openPatchSetupModal
+    openPatchSetupModal,
+    handleUninstallGamePatch
   } = useAppContext();
 
   if (!user || !activeMenuGameId || !menuPosition) return null;
@@ -49,18 +50,32 @@ export const GameContextMenu: React.FC = () => {
 
         {/* Patch Setup Hub Modal */}
         {hasAnyPatch && (
-          <button
-            onClick={(e) => {
-              e.stopPropagation();
-              setActiveMenuGameId(null);
-              setMenuPosition(null);
-              openPatchSetupModal(game);
-            }}
-            className="w-full flex items-center justify-start gap-2 px-2.5 py-1.5 rounded-lg text-left text-xs font-medium transition-colors hover:bg-emerald-500/10 hover:text-emerald-300 text-zinc-300 cursor-pointer"
-          >
-            <Wrench className="w-3.5 h-3.5 text-emerald-400" />
-            <span>เครื่องมือและส่วนเสริมเกม</span>
-          </button>
+          <>
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                setActiveMenuGameId(null);
+                setMenuPosition(null);
+                openPatchSetupModal(game);
+              }}
+              className="w-full flex items-center justify-start gap-2 px-2.5 py-1.5 rounded-lg text-left text-xs font-medium transition-colors hover:bg-emerald-500/10 hover:text-emerald-300 text-zinc-300 cursor-pointer"
+            >
+              <Wrench className="w-3.5 h-3.5 text-emerald-400" />
+              <span>เครื่องมือและส่วนเสริมเกม</span>
+            </button>
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                setActiveMenuGameId(null);
+                setMenuPosition(null);
+                handleUninstallGamePatch(game);
+              }}
+              className="w-full flex items-center justify-start gap-2 px-2.5 py-1.5 rounded-lg text-left text-xs font-medium transition-colors hover:bg-rose-500/10 hover:text-rose-300 text-zinc-300 cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5 text-rose-400" />
+              <span>ถอนการติดตั้ง Patch</span>
+            </button>
+          </>
         )}
 
         {/* Clear Game Cache */}
