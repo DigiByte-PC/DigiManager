@@ -2004,10 +2004,22 @@ fn create_desktop_shortcut(
     let folder = game_folder.as_deref().unwrap_or("");
     let diby_receipt_path = get_diby_dir(&app).join("patches").join(format!("{}.json", game_id));
     let mut is_isolated = false;
+    let mut isolated_target_path: Option<String> = None;
     if diby_receipt_path.exists() {
         if let Ok(content) = std::fs::read_to_string(&diby_receipt_path) {
             if let Ok(receipt) = serde_json::from_str::<GamePatchReceipt>(&content) {
                 is_isolated = receipt.is_isolated == Some(true);
+                if is_isolated && receipt.isolated_path.is_some() {
+                    isolated_target_path = receipt.isolated_path;
+                }
+            }
+        }
+    }
+
+    if is_isolated {
+        if let Some(ref iso_path) = isolated_target_path {
+            if std::path::Path::new(iso_path).exists() {
+                return create_desktop_shortcut_internal(&game_id, iso_path, &exe_filename, &title, icon_filename.as_deref(), true);
             }
         }
     }
@@ -2472,7 +2484,12 @@ async fn install_patch(
             message: "กำลังสร้าง Shortcut บน Desktop...".to_string(),
         });
         
-        create_desktop_shortcut_internal(&game_id, &install_path, &exe_filename, &title, icon_filename.as_deref(), should_isolate);
+        let shortcut_target_dir = if should_isolate && !effective_target_dir.is_empty() {
+            &effective_target_dir
+        } else {
+            &install_path
+        };
+        create_desktop_shortcut_internal(&game_id, shortcut_target_dir, &exe_filename, &title, icon_filename.as_deref(), should_isolate);
     }
     
     let shortcut_title = if create_shortcut && !exe_filename.is_empty() {

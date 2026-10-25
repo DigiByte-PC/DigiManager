@@ -381,11 +381,15 @@ export const PatchSetupModal: React.FC = () => {
     setShortcutLabel('กำลังสร้าง...');
 
     try {
+      const isIsolated = !!game.patch_isolate_folder;
+      const isolatedFolder = game.patch_isolated_folder_name?.trim() || `${cleanTitle} (Isolated)`;
+      const targetFolder = isIsolated ? isolatedFolder : (game.patch_game_folder || null);
+
       const success = await invoke<boolean>('create_desktop_shortcut', {
         gameId: game.steam_parent_id || game.game_id,
         exeFilename: game.patch_exe_filename || '',
         title: cleanTitle,
-        gameFolder: game.patch_game_folder || null,
+        gameFolder: targetFolder,
         iconFilename: game.patch_icon_filename || null,
       });
 
