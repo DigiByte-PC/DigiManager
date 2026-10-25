@@ -1653,20 +1653,43 @@ pub fn launch_game_dynamic(app: &tauri::AppHandle, game_id: &str) -> Result<(), 
 
     std::thread::spawn(move || {
         let is_bat = target_filename_clone.to_lowercase().ends_with(".bat");
+        let mut temp_vbs_to_clean: Option<std::path::PathBuf> = None;
 
         let mut child_opt: Option<std::process::Child> = if is_bat {
-            create_command("powershell")
-                .args(&[
-                    "-NoProfile",
-                    "-Command",
-                    &format!(
-                        "Start-Process -FilePath '{}' -WorkingDirectory '{}' -Verb RunAs -Wait",
-                        target_path_clone.to_string_lossy(),
-                        folder_a_clone.to_string_lossy()
-                    ),
-                ])
-                .spawn()
-                .ok()
+            let vbs_path = std::env::temp_dir().join(format!("digi_run_{}_{}.vbs", game_id_clone, std::process::id()));
+            let escaped_target = target_path_clone.to_string_lossy().replace('"', "\"\"");
+            let vbs_content = format!(
+                "CreateObject(\"WScript.Shell\").Run \"cmd.exe /c \"\"{}\"\"\", 0, True\n",
+                escaped_target
+            );
+            if std::fs::write(&vbs_path, vbs_content).is_ok() {
+                temp_vbs_to_clean = Some(vbs_path.clone());
+                create_command("powershell")
+                    .args(&[
+                        "-NoProfile",
+                        "-Command",
+                        &format!(
+                            "Start-Process -FilePath 'wscript.exe' -ArgumentList '\"{}\"' -WorkingDirectory '{}' -Verb RunAs -Wait",
+                            vbs_path.to_string_lossy(),
+                            folder_a_clone.to_string_lossy()
+                        ),
+                    ])
+                    .spawn()
+                    .ok()
+            } else {
+                create_command("powershell")
+                    .args(&[
+                        "-NoProfile",
+                        "-Command",
+                        &format!(
+                            "Start-Process -FilePath '{}' -WorkingDirectory '{}' -Verb RunAs -Wait",
+                            target_path_clone.to_string_lossy(),
+                            folder_a_clone.to_string_lossy()
+                        ),
+                    ])
+                    .spawn()
+                    .ok()
+            }
         } else {
             create_command(&target_path_clone.to_string_lossy())
                 .current_dir(&folder_a_clone)
@@ -1676,6 +1699,10 @@ pub fn launch_game_dynamic(app: &tauri::AppHandle, game_id: &str) -> Result<(), 
 
         if let Some(ref mut child) = child_opt {
             let _ = child.wait();
+        }
+
+        if let Some(ref vbs_file) = temp_vbs_to_clean {
+            let _ = std::fs::remove_file(vbs_file);
         }
 
         std::thread::sleep(std::time::Duration::from_secs(3));
@@ -4000,13 +4027,16 @@ async fn fix_game_error54(
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.show();
-                let _ = window.unminimize();
-                let _ = window.set_focus();
-            }
             if let Some(game_id) = parse_launch_game_id(&args) {
+                // If requested to launch a game, run it silently in background without unhiding/focusing DigiManager
                 let _ = launch_game_dynamic(app, &game_id);
+            } else {
+                // Only restore and bring window to front when user intentionally opened DigiManager itself
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.show();
+                    let _ = window.unminimize();
+                    let _ = window.set_focus();
+                }
             }
         }))
         .plugin(tauri_plugin_opener::init())
@@ -4078,10 +4108,12 @@ pub fn run() {
 
             // Check if launched with game launch arguments on startup
             let args: Vec<String> = std::env::args().collect();
-            if let Some(game_id) = parse_launch_game_id(&args) {
+            let is_game_launch = parse_launch_game_id(&args);
+            if let Some(ref game_id) = is_game_launch {
                 let app_handle = app.handle().clone();
+                let g_id = game_id.clone();
                 tauri::async_runtime::spawn(async move {
-                    let _ = launch_game_dynamic(&app_handle, &game_id);
+                    let _ = launch_game_dynamic(&app_handle, &g_id);
                 });
             }
 
@@ -4091,8 +4123,8 @@ pub fn run() {
                 startup_failsafe_revert_active_patches(&app_handle_failsafe);
             });
 
-            // 3. Check if launched with --minimized / --silent
-            if args.iter().any(|arg| arg == "--minimized" || arg == "--silent") {
+            // 3. Check if launched with --minimized / --silent OR specifically launched to run a game
+            if is_game_launch.is_some() || args.iter().any(|arg| arg == "--minimized" || arg == "--silent") {
                 if let Some(window) = app.get_webview_window("main") {
                     let _ = window.hide();
                 }
