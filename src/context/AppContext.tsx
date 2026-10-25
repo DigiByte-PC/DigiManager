@@ -1120,10 +1120,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const handleRedeem = async (game: OwnedGameItem, playBtnText: string) => {
     if (playBtnText === 'เริ่มเล่นเกม') {
       try {
-        await invoke('open_steam_uri', { uri: `steam://run/${game.steam_parent_id || game.game_id}` });
+        await invoke('launch_game', { gameId: game.steam_parent_id || game.game_id });
       } catch (err) {
-        console.error('Failed to open game via Steam:', err);
-        await showAlert('เกิดข้อผิดพลาด', 'เกิดข้อผิดพลาดในการเปิดเกมผ่าน Steam', game.game_id);
+        console.error('Failed to launch game via DigiManager:', err);
+        // Fallback to standard Steam protocol
+        invoke('open_steam_uri', { uri: `steam://run/${game.steam_parent_id || game.game_id}` }).catch(() => {});
       }
       return;
     }

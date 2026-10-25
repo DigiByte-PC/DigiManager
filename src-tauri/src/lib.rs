@@ -105,7 +105,18 @@ struct GamePatchReceipt {
     isolated_path: Option<String>,
     #[serde(default)]
     junctions: Option<Vec<String>>,
+    #[serde(default)]
+    exe_filename: Option<String>,
 }
+
+#[derive(serde::Deserialize, serde::Serialize, Clone, Debug)]
+struct ActivePatchMarker {
+    game_id: String,
+    deployed_files: Vec<String>,
+    backed_up_files: Vec<String>,
+    timestamp: u64,
+}
+
 
 
 fn get_steam_registry_values() -> Option<(String, String)> {
@@ -1090,7 +1101,10 @@ fn resolve_icon_path(install_path: &str, target_exe: &str, custom_icon: Option<&
     None
 }
 
-fn create_desktop_shortcut_internal(game_id: &str, install_path: &str, exe_filename: &str, title: &str, icon_filename: Option<&str>) -> bool {
+fn create_desktop_shortcut_internal(game_id: &str, install_path: &str, exe_filename: &str, title: &str, icon_filename: Option<&str>, is_isolated: bool) -> bool {
+    let current_exe = std::env::current_exe().map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
+    let current_exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_string_lossy().to_string())).unwrap_or_default();
+
     if let Some((target_exe, working_dir)) = resolve_target_executable(install_path, exe_filename) {
         let clean_title = title.replace(|c: char| ['\\', '/', ':', '*', '?', '"', '<', '>', '|'].contains(&c), "");
         let clean_title = clean_title.trim();
@@ -1165,8 +1179,14 @@ fn create_desktop_shortcut_internal(game_id: &str, install_path: &str, exe_filen
              }};\n\
              $shortcutPath = [System.IO.Path]::Combine($userDesktop, '{final_title}.lnk');\n\
              $Shortcut = $WshShell.CreateShortcut($shortcutPath);\n\
-             $Shortcut.TargetPath = '{target_exe}';\n\
-             $Shortcut.WorkingDirectory = '{working_dir}';\n\
+             if ('{is_isolated}' -eq 'true') {{\n\
+                 $Shortcut.TargetPath = '{current_exe}';\n\
+                 $Shortcut.Arguments = '--launch-game {game_id}';\n\
+                 $Shortcut.WorkingDirectory = '{current_exe_dir}';\n\
+             }} else {{\n\
+                 $Shortcut.TargetPath = '{target_exe}';\n\
+                 $Shortcut.WorkingDirectory = '{working_dir}';\n\
+             }};\n\
              $customIcon = '{custom_icon}';\n\
              if ($customIcon -and (Test-Path $customIcon)) {{\n\
                  $Shortcut.IconLocation = \"$customIcon,0\";\n\
@@ -1181,7 +1201,10 @@ fn create_desktop_shortcut_internal(game_id: &str, install_path: &str, exe_filen
             final_title = final_title.replace("'", "''"),
             target_exe = target_exe.replace("'", "''"),
             working_dir = working_dir.replace("'", "''"),
-            custom_icon = custom_icon.replace("'", "''")
+            custom_icon = custom_icon.replace("'", "''"),
+            is_isolated = if is_isolated { "true" } else { "false" },
+            current_exe = current_exe.replace("'", "''"),
+            current_exe_dir = current_exe_dir.replace("'", "''"),
         );
 
         let utf16: Vec<u8> = ps_script.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
@@ -1283,6 +1306,7 @@ fn save_game_patch_receipt(
 }
 
 #[cfg(target_os = "windows")]
+#[allow(dead_code)]
 fn create_ntfs_junction(link: &std::path::Path, target: &std::path::Path) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x08000000;
@@ -1352,6 +1376,7 @@ pub fn is_patch_cancelled() -> bool {
     IS_PATCH_CANCELLED.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+#[allow(dead_code)]
 fn link_or_copy_file(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {
     if dst.exists() {
         return Ok(());
@@ -1364,12 +1389,11 @@ fn link_or_copy_file(src: &std::path::Path, dst: &std::path::Path) -> std::io::R
     copy_file_with_retry(src, dst, 3, 100).map(|_| ())
 }
 
-fn setup_isolated_game_workspace(
+fn setup_isolated_patch_storage(
     install_path: &str,
     isolated_folder_name: &str,
-    patch_extract_dir: Option<&std::path::Path>,
     window: &tauri::Window,
-) -> Result<(std::path::PathBuf, Vec<String>), String> {
+) -> Result<std::path::PathBuf, String> {
     let original_path = std::path::Path::new(install_path);
     if !original_path.exists() {
         return Err(format!("ไม่พบโฟลเดอร์เกมต้นฉบับ: {}", install_path));
@@ -1381,100 +1405,312 @@ fn setup_isolated_game_workspace(
     let isolated_path = parent.join(isolated_folder_name);
     if !isolated_path.exists() {
         std::fs::create_dir_all(&isolated_path)
-            .map_err(|e| format!("ไม่สามารถสร้างโฟลเดอร์แยก [{}] ได้: {}", isolated_folder_name, e))?;
+            .map_err(|e| format!("ไม่สามารถสร้างโฟลเดอร์จัดเก็บ Patch แยก [{}] ได้: {}", isolated_folder_name, e))?;
     }
 
     let _ = window.emit("patch-progress", ProgressPayload {
         status: "isolating".to_string(),
-        progress: 10,
-        message: format!("กำลังสร้างพื้นที่จำลองแยก [{}] (NTFS Directory Junctions)...", isolated_folder_name),
+        progress: 100,
+        message: format!("จัดเตรียมพื้นที่จัดเก็บ Patch แยก [{}]...", isolated_folder_name),
     });
 
-    let mut created_junctions: Vec<String> = Vec::new();
+    Ok(isolated_path)
+}
 
-    // Iterate through items in original install_path
-    if let Ok(entries) = std::fs::read_dir(original_path) {
-        for entry in entries.flatten() {
-            if is_patch_cancelled() {
-                return Err("การสร้างพื้นที่จำลองถูกยกเลิกโดยผู้ใช้".to_string());
-            }
-            let entry_path = entry.path();
-            let file_name = match entry_path.file_name() {
-                Some(n) => n.to_string_lossy().to_string(),
-                None => continue,
-            };
-
-            // Avoid copying or linking previous receipt files
-            if file_name == ".digi_patch_receipt.json" {
-                continue;
-            }
-
-            let dest_item_path = isolated_path.join(&file_name);
-
-            if entry_path.is_dir() {
-                // Check if patch touches this directory
-                let touched_by_patch = if let Some(p_dir) = patch_extract_dir {
-                    p_dir.join(&file_name).exists()
-                } else {
-                    false
-                };
-
-                if touched_by_patch {
-                    // Create real directory in isolated_path and junction subdirectories
-                    if !dest_item_path.exists() {
-                        let _ = std::fs::create_dir_all(&dest_item_path);
-                    }
-                    if let Ok(sub_entries) = std::fs::read_dir(&entry_path) {
-                        for sub_entry in sub_entries.flatten() {
-                            if is_patch_cancelled() {
-                                return Err("การสร้างพื้นที่จำลองถูกยกเลิกโดยผู้ใช้".to_string());
-                            }
-                            let sub_path = sub_entry.path();
-                            let sub_name = match sub_path.file_name() {
-                                Some(sn) => sn.to_string_lossy().to_string(),
-                                None => continue,
-                            };
-                            let sub_dest = dest_item_path.join(&sub_name);
-                            if sub_dest.exists() {
-                                continue;
-                            }
-                            let sub_touched = if let Some(p_dir) = patch_extract_dir {
-                                p_dir.join(&file_name).join(&sub_name).exists()
-                            } else {
-                                false
-                            };
-
-                            if sub_path.is_dir() && !sub_touched {
-                                if create_ntfs_junction(&sub_dest, &sub_path).is_ok() {
-                                    created_junctions.push(sub_dest.to_string_lossy().to_string());
-                                }
-                            } else if sub_path.is_file() && !sub_touched {
-                                let _ = link_or_copy_file(&sub_path, &sub_dest);
-                            }
-                        }
-                    }
-                } else {
-                    // Directory is untouched by patch -> Create top-level Junction!
-                    if !dest_item_path.exists() {
-                        if create_ntfs_junction(&dest_item_path, &entry_path).is_ok() {
-                            created_junctions.push(dest_item_path.to_string_lossy().to_string());
-                        }
-                    } else {
-                        // Already exists from previous run, record it
-                        created_junctions.push(dest_item_path.to_string_lossy().to_string());
+fn revert_active_patch(folder_a: &std::path::Path) {
+    let marker_path = folder_a.join(".digi_active_patch.json");
+    if marker_path.exists() {
+        if let Ok(content) = std::fs::read_to_string(&marker_path) {
+            if let Ok(marker) = serde_json::from_str::<ActivePatchMarker>(&content) {
+                // 1. Delete deployed patch files
+                for rel_file in marker.deployed_files {
+                    let file_path = folder_a.join(&rel_file);
+                    if file_path.exists() && file_path.is_file() {
+                        let _ = std::fs::remove_file(&file_path);
                     }
                 }
-            } else if entry_path.is_file() {
-                // Top-level file: hardlink to isolated folder if not already exists (instant, 0 bytes)
-                if !dest_item_path.exists() {
-                    let _ = link_or_copy_file(&entry_path, &dest_item_path);
+                // 2. Restore backed up original files (.digi_orig)
+                for rel_file in marker.backed_up_files {
+                    let orig_path = folder_a.join(&rel_file);
+                    if let Some(parent) = orig_path.parent() {
+                        let file_name = orig_path.file_name().unwrap_or_default().to_string_lossy();
+                        let backup_path = parent.join(format!("{}.digi_orig", file_name));
+                        if backup_path.exists() {
+                            let _ = std::fs::rename(&backup_path, &orig_path);
+                        }
+                    }
+                }
+            }
+        }
+        let _ = std::fs::remove_file(&marker_path);
+    }
+}
+
+fn get_folder_exe_names(folder: &std::path::Path) -> Vec<String> {
+    let mut exe_names = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(folder) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_file() {
+                if let Some(ext) = path.extension() {
+                    if ext.to_string_lossy().eq_ignore_ascii_case("exe") {
+                        if let Some(name) = path.file_name() {
+                            exe_names.push(name.to_string_lossy().to_string());
+                        }
+                    }
+                }
+            } else if path.is_dir() {
+                if let Ok(sub_entries) = std::fs::read_dir(&path) {
+                    for sub_entry in sub_entries.flatten() {
+                        let sub_path = sub_entry.path();
+                        if sub_path.is_file() {
+                            if let Some(ext) = sub_path.extension() {
+                                if ext.to_string_lossy().eq_ignore_ascii_case("exe") {
+                                    if let Some(name) = sub_path.file_name() {
+                                        exe_names.push(name.to_string_lossy().to_string());
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
     }
-
-    Ok((isolated_path, created_junctions))
+    exe_names
 }
+
+fn is_game_folder_process_running(folder: &std::path::Path) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        let exe_names = get_folder_exe_names(folder);
+        if exe_names.is_empty() {
+            return false;
+        }
+
+        let output = create_command("tasklist")
+            .args(&["/FO", "CSV", "/NH"])
+            .output();
+
+        if let Ok(out) = output {
+            let stdout = String::from_utf8_lossy(&out.stdout).to_lowercase();
+            for name in exe_names {
+                let name_lower = name.to_lowercase();
+                if stdout.contains(&format!("\"{}\"", name_lower)) || stdout.contains(&name_lower) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn register_digimanager_protocol() {
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(current_exe) = std::env::current_exe() {
+            let exe_str = current_exe.to_string_lossy().to_string();
+            let _ = create_command("reg")
+                .args(&["add", "HKCU\\Software\\Classes\\digimanager", "/ve", "/t", "REG_SZ", "/d", "URL:DigiManager Protocol", "/f"])
+                .output();
+            let _ = create_command("reg")
+                .args(&["add", "HKCU\\Software\\Classes\\digimanager", "/v", "URL Protocol", "/t", "REG_SZ", "/d", "", "/f"])
+                .output();
+            let cmd_val = format!("\"{}\" \"%1\"", exe_str);
+            let _ = create_command("reg")
+                .args(&["add", "HKCU\\Software\\Classes\\digimanager\\shell\\open\\command", "/ve", "/t", "REG_SZ", "/d", &cmd_val, "/f"])
+                .output();
+        }
+    }
+}
+
+fn parse_launch_game_id(args: &[String]) -> Option<String> {
+    for (i, arg) in args.iter().enumerate() {
+        let lower = arg.to_lowercase();
+        if lower.starts_with("digimanager://launch/") {
+            let id = arg[22..].trim_matches('/').trim().to_string();
+            if !id.is_empty() {
+                return Some(id);
+            }
+        } else if lower == "--launch-game" || lower == "-launch-game" {
+            if let Some(next) = args.get(i + 1) {
+                let id = next.trim().to_string();
+                if !id.is_empty() {
+                    return Some(id);
+                }
+            }
+        } else if lower.starts_with("--launch-game=") || lower.starts_with("-launch-game=") {
+            let parts: Vec<&str> = arg.splitn(2, '=').collect();
+            if parts.len() == 2 {
+                let id = parts[1].trim().to_string();
+                if !id.is_empty() {
+                    return Some(id);
+                }
+            }
+        }
+    }
+    None
+}
+
+pub fn launch_game_dynamic(app: &tauri::AppHandle, game_id: &str) -> Result<(), String> {
+    let diby_receipt_path = get_diby_dir(app).join("patches").join(format!("{}.json", game_id));
+    let mut receipt_opt: Option<GamePatchReceipt> = None;
+    if diby_receipt_path.exists() {
+        if let Ok(content) = std::fs::read_to_string(&diby_receipt_path) {
+            receipt_opt = serde_json::from_str(&content).ok();
+        }
+    }
+
+    let receipt = match receipt_opt {
+        Some(r) if r.is_isolated == Some(true) => r,
+        _ => {
+            let steam_uri = format!("steam://run/{}", game_id);
+            let _ = create_command("rundll32")
+                .args(&["url.dll,FileProtocolHandler", &steam_uri])
+                .spawn();
+            return Ok(());
+        }
+    };
+
+    let folder_a = std::path::PathBuf::from(&receipt.install_path);
+    let folder_b = match &receipt.isolated_path {
+        Some(p) => std::path::PathBuf::from(p),
+        None => return Err("ไม่พบโฟลเดอร์ Patch ที่บันทึกไว้ในใบเสร็จ".to_string()),
+    };
+
+    if !folder_a.exists() {
+        return Err(format!("ไม่พบโฟลเดอร์ตัวเกมหลัก: {}", folder_a.display()));
+    }
+    if !folder_b.exists() {
+        return Err(format!("ไม่พบโฟลเดอร์ไฟล์ Patch: {}", folder_b.display()));
+    }
+
+    // Step A: Failsafe revert any previous stale active patch in folder_a
+    revert_active_patch(&folder_a);
+
+    // Step B: Deploy patch files from B into A
+    let mut deployed_files: Vec<String> = Vec::new();
+    let mut backed_up_files: Vec<String> = Vec::new();
+
+    let mut patch_files = Vec::new();
+    collect_relative_files(&folder_b, "", &mut patch_files);
+
+    for rel_file in &patch_files {
+        if rel_file == ".digi_patch_receipt.json" || rel_file == ".digi_active_patch.json" {
+            continue;
+        }
+        let src = folder_b.join(rel_file);
+        let dst = folder_a.join(rel_file);
+        if !src.is_file() {
+            continue;
+        }
+
+        if dst.exists() {
+            if let Some(parent) = dst.parent() {
+                let file_name = dst.file_name().unwrap_or_default().to_string_lossy();
+                let backup_path = parent.join(format!("{}.digi_orig", file_name));
+                if !backup_path.exists() {
+                    if let Ok(_) = std::fs::rename(&dst, &backup_path) {
+                        backed_up_files.push(rel_file.clone());
+                    }
+                }
+            }
+        } else if let Some(parent) = dst.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+
+        if std::fs::copy(&src, &dst).is_ok() {
+            deployed_files.push(rel_file.clone());
+        }
+    }
+
+    let marker = ActivePatchMarker {
+        game_id: game_id.to_string(),
+        deployed_files,
+        backed_up_files,
+        timestamp: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs(),
+    };
+    if let Ok(marker_json) = serde_json::to_string_pretty(&marker) {
+        let _ = std::fs::write(folder_a.join(".digi_active_patch.json"), marker_json.as_bytes());
+    }
+
+    let target_filename = if let Some(ref name) = receipt.exe_filename {
+        if !name.is_empty() {
+            name.clone()
+        } else {
+            format!("{}.exe", game_id)
+        }
+    } else {
+        format!("{}.exe", game_id)
+    };
+    let target_path = folder_a.join(&target_filename);
+
+    let folder_a_clone = folder_a.clone();
+    let target_path_clone = target_path.clone();
+    let target_filename_clone = target_filename.clone();
+    let app_handle_clone = app.clone();
+    let game_id_clone = game_id.to_string();
+
+    std::thread::spawn(move || {
+        let is_bat = target_filename_clone.to_lowercase().ends_with(".bat");
+
+        let mut child_opt: Option<std::process::Child> = if is_bat {
+            create_command("powershell")
+                .args(&[
+                    "-NoProfile",
+                    "-Command",
+                    &format!(
+                        "Start-Process -FilePath '{}' -WorkingDirectory '{}' -Verb RunAs -Wait",
+                        target_path_clone.to_string_lossy(),
+                        folder_a_clone.to_string_lossy()
+                    ),
+                ])
+                .spawn()
+                .ok()
+        } else {
+            create_command(&target_path_clone.to_string_lossy())
+                .current_dir(&folder_a_clone)
+                .spawn()
+                .ok()
+        };
+
+        if let Some(ref mut child) = child_opt {
+            let _ = child.wait();
+        }
+
+        std::thread::sleep(std::time::Duration::from_secs(3));
+
+        while is_game_folder_process_running(&folder_a_clone) {
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+        }
+
+        revert_active_patch(&folder_a_clone);
+        let _ = app_handle_clone.emit("game-stopped", game_id_clone);
+    });
+
+    Ok(())
+}
+
+fn startup_failsafe_revert_active_patches(app: &tauri::AppHandle) {
+    let diby_patches = get_diby_dir(app).join("patches");
+    if let Ok(entries) = std::fs::read_dir(&diby_patches) {
+        for entry in entries.flatten() {
+            if let Ok(content) = std::fs::read_to_string(entry.path()) {
+                if let Ok(receipt) = serde_json::from_str::<GamePatchReceipt>(&content) {
+                    if receipt.is_isolated == Some(true) {
+                        let folder_a = std::path::PathBuf::from(&receipt.install_path);
+                        if folder_a.join(".digi_active_patch.json").exists() {
+                            if !is_game_folder_process_running(&folder_a) {
+                                revert_active_patch(&folder_a);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 
 
 fn score_game_install_directory(dir_path: &str, exe_filename: &str) -> i32 {
@@ -1758,6 +1994,7 @@ fn check_game_installed(game_id: String, game_folder: Option<String>) -> bool {
 
 #[tauri::command]
 fn create_desktop_shortcut(
+    app: tauri::AppHandle,
     game_id: String,
     exe_filename: String,
     title: String,
@@ -1765,10 +2002,25 @@ fn create_desktop_shortcut(
     icon_filename: Option<String>,
 ) -> bool {
     let folder = game_folder.as_deref().unwrap_or("");
+    let diby_receipt_path = get_diby_dir(&app).join("patches").join(format!("{}.json", game_id));
+    let mut is_isolated = false;
+    if diby_receipt_path.exists() {
+        if let Ok(content) = std::fs::read_to_string(&diby_receipt_path) {
+            if let Ok(receipt) = serde_json::from_str::<GamePatchReceipt>(&content) {
+                is_isolated = receipt.is_isolated == Some(true);
+            }
+        }
+    }
+
     if let Some(install_path) = get_game_install_path(&game_id, folder, &exe_filename) {
-        return create_desktop_shortcut_internal(&game_id, &install_path, &exe_filename, &title, icon_filename.as_deref());
+        return create_desktop_shortcut_internal(&game_id, &install_path, &exe_filename, &title, icon_filename.as_deref(), is_isolated);
     }
     false
+}
+
+#[tauri::command]
+async fn launch_game(app: tauri::AppHandle, game_id: String) -> Result<(), String> {
+    launch_game_dynamic(&app, &game_id)
 }
 
 #[tauri::command]
@@ -2025,16 +2277,15 @@ async fn install_patch(
             let mut extracted_files: Vec<String> = Vec::new();
             collect_relative_files(&extract_dir, "", &mut extracted_files);
 
-            let (target_dir_to_use, created_j) = if should_isolate {
-                let (iso_p, j_list) = setup_isolated_game_workspace(
+            let target_dir_to_use = if should_isolate {
+                let iso_p = setup_isolated_patch_storage(
                     &install_path_clone,
                     &iso_folder_name_clone,
-                    Some(&extract_dir),
                     &window_clone,
                 )?;
-                (iso_p.to_string_lossy().to_string(), j_list)
+                iso_p.to_string_lossy().to_string()
             } else {
-                (install_path_clone.clone(), Vec::new())
+                install_path_clone.clone()
             };
 
             let _ = window_clone.emit("patch-progress", ProgressPayload {
@@ -2052,7 +2303,7 @@ async fn install_patch(
                 });
             }
             let _ = std::fs::remove_dir_all(&temp_dir);
-            Ok((extracted_files, if should_isolate { Some(target_dir_to_use) } else { None }, created_j))
+            Ok((extracted_files, if should_isolate { Some(target_dir_to_use) } else { None }, Vec::new()))
         }).await.map_err(|e| format!("Task failed: {}", e))?;
         let (files, iso_target, j_list) = res?;
         all_installed_files.extend(files);
@@ -2061,14 +2312,12 @@ async fn install_patch(
         }
         junctions_created.extend(j_list);
     } else if should_isolate {
-        let (iso_p, j_list) = setup_isolated_game_workspace(
+        let iso_p = setup_isolated_patch_storage(
             &install_path,
             &iso_folder_name,
-            None,
             &window,
         )?;
         effective_target_dir = iso_p.to_string_lossy().to_string();
-        junctions_created.extend(j_list);
     }
 
     // 2. Extra Files
@@ -2223,7 +2472,7 @@ async fn install_patch(
             message: "กำลังสร้าง Shortcut บน Desktop...".to_string(),
         });
         
-        create_desktop_shortcut_internal(&game_id, &effective_target_dir, &exe_filename, &title, icon_filename.as_deref());
+        create_desktop_shortcut_internal(&game_id, &install_path, &exe_filename, &title, icon_filename.as_deref(), should_isolate);
     }
     
     let shortcut_title = if create_shortcut && !exe_filename.is_empty() {
@@ -2241,7 +2490,8 @@ async fn install_patch(
         timestamp: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0),
         is_isolated: if should_isolate { Some(true) } else { None },
         isolated_path: if should_isolate { Some(effective_target_dir.clone()) } else { None },
-        junctions: if should_isolate { Some(junctions_created) } else { None },
+        junctions: None,
+        exe_filename: if !exe_filename.is_empty() { Some(exe_filename.clone()) } else { None },
     };
     save_game_patch_receipt(&window.app_handle(), &receipt);
 
@@ -2347,13 +2597,10 @@ async fn uninstall_game_patch(
             }
         }
 
-        // If isolated workspace: Unlink junctions and clean isolated directory safely
+        // If isolated workspace: Revert any active patch and clean isolated directory safely
         if is_isolated_receipt {
-            let _ = window_clone.emit("patch-progress", ProgressPayload {
-                status: "unlinking".to_string(),
-                progress: 40,
-                message: "กำลังถอนการเชื่อมต่อโฟลเดอร์จำลอง (Unlink NTFS Junctions)...".to_string(),
-            });
+            // Revert any active patch deployed in install_path
+            revert_active_patch(std::path::Path::new(&install_path_clone));
 
             // 1. Remove all recorded junctions safely using rmdir (never touches target files)
             for j_path in junctions_to_remove {
@@ -2367,7 +2614,7 @@ async fn uninstall_game_patch(
                     let _ = window_clone.emit("patch-progress", ProgressPayload {
                         status: "removing_isolated".to_string(),
                         progress: 70,
-                        message: "กำลังลบโฟลเดอร์จำลอง...".to_string(),
+                        message: "กำลังลบโฟลเดอร์จัดเก็บ Patch...".to_string(),
                     });
                     let _ = std::fs::remove_dir_all(iso_path);
                 }
@@ -3735,11 +3982,14 @@ async fn fix_game_error54(
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.show();
                 let _ = window.unminimize();
                 let _ = window.set_focus();
+            }
+            if let Some(game_id) = parse_launch_game_id(&args) {
+                let _ = launch_game_dynamic(app, &game_id);
             }
         }))
         .plugin(tauri_plugin_opener::init())
@@ -3806,8 +4056,25 @@ pub fn run() {
                 let _ = set_autostart_status(true);
             }
 
-            // 3. Check if launched with --minimized / --silent
+            // Register custom protocol (digimanager://)
+            register_digimanager_protocol();
+
+            // Check if launched with game launch arguments on startup
             let args: Vec<String> = std::env::args().collect();
+            if let Some(game_id) = parse_launch_game_id(&args) {
+                let app_handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = launch_game_dynamic(&app_handle, &game_id);
+                });
+            }
+
+            // Startup Failsafe for active patches
+            let app_handle_failsafe = app.handle().clone();
+            std::thread::spawn(move || {
+                startup_failsafe_revert_active_patches(&app_handle_failsafe);
+            });
+
+            // 3. Check if launched with --minimized / --silent
             if args.iter().any(|arg| arg == "--minimized" || arg == "--silent") {
                 if let Some(window) = app.get_webview_window("main") {
                     let _ = window.hide();
@@ -3852,6 +4119,7 @@ pub fn run() {
             get_system_specs,
             update_app_executable,
             is_dev_no_update,
+            launch_game,
             exit_app,
             get_depotcache_path,
             write_manifest_file,
