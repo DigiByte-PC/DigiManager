@@ -257,7 +257,7 @@ export const PatchSetupModal: React.FC = () => {
   const effectiveTitle = (game.patch_shortcut_name && game.patch_shortcut_name.trim())
     ? game.patch_shortcut_name.trim()
     : game.title;
-  const cleanTitle = effectiveTitle.replace(/[\\/:*?"<>|]/g, '').trim() || game.game_id;
+  const cleanTitle = effectiveTitle.replace(/[\\/:*?"<>|®™©•]/g, '').replace(/\s+/g, ' ').trim() || game.game_id;
   const exeFilename = game.patch_exe_filename || `${game.game_id}.exe`;
 
   const primaryHeroUrl = game.hero_image || (game.game_id ? `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${game.game_id}/library_hero.jpg` : null);
@@ -387,7 +387,7 @@ export const PatchSetupModal: React.FC = () => {
 
       const success = await invoke<boolean>('create_desktop_shortcut', {
         gameId: game.steam_parent_id || game.game_id,
-        exeFilename: game.patch_exe_filename || '',
+        exeFilename: exeFilename,
         title: cleanTitle,
         gameFolder: targetFolder,
         iconFilename: game.patch_icon_filename || null,
@@ -400,15 +400,16 @@ export const PatchSetupModal: React.FC = () => {
       } else {
         setShortcutStatus('error');
         setShortcutLabel('เกิดข้อผิดพลาด');
-        showToast('สร้าง Shortcut ไม่สำเร็จ', 'กรุณาตรวจสอบว่าได้ติดตั้งเกมแล้วหรือไม่', 'error');
+        showToast('สร้าง Shortcut ไม่สำเร็จ', 'ไม่สามารถสร้าง Shortcut ได้ กรุณาตรวจสอบว่าได้ติดตั้งเกมแล้วหรือไม่', 'error');
       }
       return success;
     } catch (err: any) {
       console.error('Shortcut error:', err);
       setShortcutStatus('error');
       setShortcutLabel('เกิดข้อผิดพลาด');
-      showToast('สร้าง Shortcut ไม่สำเร็จ', String(err), 'error');
-      throw err;
+      const errMsg = typeof err === 'string' ? err : (err?.message || String(err) || 'ไม่สามารถสร้าง Shortcut ได้');
+      showToast('สร้าง Shortcut ไม่สำเร็จ', errMsg, 'error');
+      return false;
     }
   };
 

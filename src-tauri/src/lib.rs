@@ -1116,138 +1116,173 @@ fn resolve_icon_path(install_path: &str, target_exe: &str, custom_icon: Option<&
     None
 }
 
-fn create_desktop_shortcut_internal(game_id: &str, install_path: &str, exe_filename: &str, title: &str, icon_filename: Option<&str>, is_isolated: bool) -> bool {
+fn clean_shortcut_title(title: &str, fallback_id: &str) -> String {
+    let mut cleaned = String::with_capacity(title.len());
+    let mut last_was_space = false;
+    for c in title.chars() {
+        if ['\\', '/', ':', '*', '?', '"', '<', '>', '|', '®', '™', '©', '•'].contains(&c) {
+            continue;
+        }
+        if c.is_whitespace() {
+            if !last_was_space {
+                cleaned.push(' ');
+                last_was_space = true;
+            }
+        } else {
+            cleaned.push(c);
+            last_was_space = false;
+        }
+    }
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        fallback_id.to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn create_desktop_shortcut_internal(game_id: &str, install_path: &str, exe_filename: &str, title: &str, icon_filename: Option<&str>, is_isolated: bool) -> Result<(), String> {
     let current_exe = std::env::current_exe().map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
     let current_exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_string_lossy().to_string())).unwrap_or_default();
 
-    if let Some((target_exe, working_dir)) = resolve_target_executable(install_path, exe_filename) {
-        let clean_title = title.replace(|c: char| ['\\', '/', ':', '*', '?', '"', '<', '>', '|'].contains(&c), "");
-        let clean_title = clean_title.trim();
-        let final_title = if clean_title.is_empty() { game_id } else { clean_title };
-        let custom_icon = resolve_icon_path(install_path, &target_exe, icon_filename).unwrap_or_default();
+    let (target_exe, working_dir) = resolve_target_executable(install_path, exe_filename)
+        .ok_or_else(|| format!("ไม่พบไฟล์สำหรับเปิดเกม ({}) ในโฟลเดอร์ติดตั้ง", exe_filename))?;
 
-        let ps_script = format!(
-            "$WshShell = New-Object -ComObject WScript.Shell;\n\
-             $desktopDirs = @(\n\
-                 [System.Environment]::GetFolderPath([System.Environment+SpecialFolder]::Desktop),\n\
-                 [System.Environment]::GetFolderPath([System.Environment+SpecialFolder]::DesktopDirectory),\n\
-                 [System.Environment]::GetFolderPath([System.Environment+SpecialFolder]::CommonDesktopDirectory),\n\
-                 [System.IO.Path]::Combine($env:USERPROFILE, 'Desktop'),\n\
-                 [System.IO.Path]::Combine($env:PUBLIC, 'Desktop')\n\
-             ) | Where-Object {{ $_ -and (Test-Path $_) }} | Select-Object -Unique;\n\
-             $steamIcon = $null;\n\
-             foreach ($d in $desktopDirs) {{\n\
-                 Get-ChildItem -Path $d -Filter '*.url' -ErrorAction SilentlyContinue | ForEach-Object {{\n\
-                     try {{\n\
-                         $content = Get-Content -LiteralPath $_.FullName -Raw -ErrorAction SilentlyContinue;\n\
-                         if ($content -match '{game_id}' -or $_.BaseName -eq '{clean_title}' -or $_.BaseName -eq '{final_title}' -or $_.BaseName -like '*{clean_title}*') {{\n\
-                             if ($content -match 'IconFile=(.+)') {{\n\
-                                 $extractedIcon = $matches[1].Trim();\n\
-                                 if (Test-Path $extractedIcon) {{\n\
-                                     $steamIcon = $extractedIcon;\n\
-                                 }}\n\
-                             }}\n\
-                             Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue;\n\
-                         }}\n\
-                     }} catch {{}}\n\
-                 }};\n\
-                 Get-ChildItem -Path $d -Filter '*.lnk' -ErrorAction SilentlyContinue | ForEach-Object {{\n\
-                     try {{\n\
-                         $sc = $WshShell.CreateShortcut($_.FullName);\n\
-                         if ($sc.TargetPath -match '{game_id}' -or ($sc.TargetPath -match 'steam(\\.exe)?$' -and $sc.Arguments -match '{game_id}')) {{\n\
-                             if ($sc.IconLocation) {{\n\
-                                 $icoCandidate = ($sc.IconLocation -split ',')[0].Trim();\n\
-                                 if ($icoCandidate -and (Test-Path $icoCandidate)) {{\n\
-                                     $steamIcon = $icoCandidate;\n\
-                                 }}\n\
-                             }}\n\
-                             Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue;\n\
-                         }}\n\
-                     }} catch {{}}\n\
-                 }};\n\
-             }};\n\
-             if (-not $steamIcon) {{\n\
+    let final_title = clean_shortcut_title(title, game_id);
+    let custom_icon = resolve_icon_path(install_path, &target_exe, icon_filename).unwrap_or_default();
+
+    let ps_script = format!(
+        "$WshShell = New-Object -ComObject WScript.Shell;\n\
+         $desktopDirs = @(\n\
+             [System.Environment]::GetFolderPath([System.Environment+SpecialFolder]::Desktop),\n\
+             [System.Environment]::GetFolderPath([System.Environment+SpecialFolder]::DesktopDirectory),\n\
+             [System.Environment]::GetFolderPath([System.Environment+SpecialFolder]::CommonDesktopDirectory),\n\
+             [System.IO.Path]::Combine($env:USERPROFILE, 'Desktop'),\n\
+             [System.IO.Path]::Combine($env:PUBLIC, 'Desktop')\n\
+         ) | Where-Object {{ $_ -and (Test-Path $_) }} | Select-Object -Unique;\n\
+         $steamIcon = $null;\n\
+         foreach ($d in $desktopDirs) {{\n\
+             Get-ChildItem -Path $d -Filter '*.url' -ErrorAction SilentlyContinue | ForEach-Object {{\n\
                  try {{\n\
-                     $reg = Get-ItemProperty 'HKCU:\\Software\\Valve\\Steam' -Name 'SteamPath' -ErrorAction SilentlyContinue;\n\
-                     $steamPath = if ($reg -and $reg.SteamPath) {{ $reg.SteamPath }} else {{ 'C:\\Program Files (x86)\\Steam' }};\n\
-                     $gamesIcoDir = [System.IO.Path]::Combine($steamPath, 'steam\\games');\n\
-                     $apiResp = Invoke-RestMethod -Uri \"https://api.steamcmd.net/v1/info/{game_id}\" -TimeoutSec 5 -ErrorAction SilentlyContinue;\n\
-                     $iconHash = $apiResp.data.'{game_id}'.common.clienticon;\n\
-                     if ($iconHash) {{\n\
-                         $expectedIco = [System.IO.Path]::Combine($gamesIcoDir, \"$iconHash.ico\");\n\
+                     $content = Get-Content -LiteralPath $_.FullName -Raw -ErrorAction SilentlyContinue;\n\
+                     if ($content -match '{game_id}' -or $_.BaseName -eq '{clean_title}' -or $_.BaseName -eq '{final_title}' -or $_.BaseName -like '*{clean_title}*') {{\n\
+                         if ($content -match 'IconFile=(.+)') {{\n\
+                             $extractedIcon = $matches[1].Trim();\n\
+                             if (Test-Path $extractedIcon) {{\n\
+                                 $steamIcon = $extractedIcon;\n\
+                             }}\n\
+                         }}\n\
+                         Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue;\n\
+                     }}\n\
+                 }} catch {{}}\n\
+             }};\n\
+             Get-ChildItem -Path $d -Filter '*.lnk' -ErrorAction SilentlyContinue | ForEach-Object {{\n\
+                 try {{\n\
+                     $sc = $WshShell.CreateShortcut($_.FullName);\n\
+                     if ($sc.TargetPath -match '{game_id}' -or ($sc.TargetPath -match 'steam(\\.exe)?$' -and $sc.Arguments -match '{game_id}')) {{\n\
+                         if ($sc.IconLocation) {{\n\
+                             $icoCandidate = ($sc.IconLocation -split ',')[0].Trim();\n\
+                             if ($icoCandidate -and (Test-Path $icoCandidate)) {{\n\
+                                 $steamIcon = $icoCandidate;\n\
+                             }}\n\
+                         }}\n\
+                         Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue;\n\
+                     }}\n\
+                 }} catch {{}}\n\
+             }};\n\
+         }};\n\
+         if (-not $steamIcon) {{\n\
+             try {{\n\
+                 $reg = Get-ItemProperty 'HKCU:\\Software\\Valve\\Steam' -Name 'SteamPath' -ErrorAction SilentlyContinue;\n\
+                 $steamPath = if ($reg -and $reg.SteamPath) {{ $reg.SteamPath }} else {{ 'C:\\Program Files (x86)\\Steam' }};\n\
+                 $gamesIcoDir = [System.IO.Path]::Combine($steamPath, 'steam\\games');\n\
+                 $apiResp = Invoke-RestMethod -Uri \"https://api.steamcmd.net/v1/info/{game_id}\" -TimeoutSec 5 -ErrorAction SilentlyContinue;\n\
+                 $iconHash = $apiResp.data.'{game_id}'.common.clienticon;\n\
+                 if ($iconHash) {{\n\
+                     $expectedIco = [System.IO.Path]::Combine($gamesIcoDir, \"$iconHash.ico\");\n\
+                     if (Test-Path $expectedIco) {{\n\
+                         $steamIcon = $expectedIco;\n\
+                     }} else {{\n\
+                         if (-not (Test-Path $gamesIcoDir)) {{ New-Item -ItemType Directory -Path $gamesIcoDir -Force -ErrorAction SilentlyContinue | Out-Null }};\n\
+                         $cdnUrl = \"https://cdn.cloudflare.steamstatic.com/steamcommunity/public/images/apps/{game_id}/$iconHash.ico\";\n\
+                         Invoke-WebRequest -Uri $cdnUrl -OutFile $expectedIco -TimeoutSec 5 -ErrorAction SilentlyContinue;\n\
                          if (Test-Path $expectedIco) {{\n\
                              $steamIcon = $expectedIco;\n\
-                         }} else {{\n\
-                             if (-not (Test-Path $gamesIcoDir)) {{ New-Item -ItemType Directory -Path $gamesIcoDir -Force -ErrorAction SilentlyContinue | Out-Null }};\n\
-                             $cdnUrl = \"https://cdn.cloudflare.steamstatic.com/steamcommunity/public/images/apps/{game_id}/$iconHash.ico\";\n\
-                             Invoke-WebRequest -Uri $cdnUrl -OutFile $expectedIco -TimeoutSec 5 -ErrorAction SilentlyContinue;\n\
-                             if (Test-Path $expectedIco) {{\n\
-                                 $steamIcon = $expectedIco;\n\
-                             }}\n\
                          }}\n\
                      }}\n\
-                 }} catch {{}};\n\
-             }};\n\
-             $userDesktop = [System.Environment]::GetFolderPath([System.Environment+SpecialFolder]::Desktop);\n\
-             if (-not (Test-Path $userDesktop)) {{\n\
-                 $userDesktop = [System.IO.Path]::Combine($env:USERPROFILE, 'Desktop');\n\
-             }};\n\
-             $shortcutPath = [System.IO.Path]::Combine($userDesktop, '{final_title}.lnk');\n\
-             $Shortcut = $WshShell.CreateShortcut($shortcutPath);\n\
-             if ('{is_isolated}' -eq 'true') {{\n\
-                 $Shortcut.TargetPath = '{current_exe}';\n\
-                 $Shortcut.Arguments = '--launch-game {game_id}';\n\
-                 $Shortcut.WorkingDirectory = '{current_exe_dir}';\n\
-             }} else {{\n\
-                 $Shortcut.TargetPath = '{target_exe}';\n\
-                 $Shortcut.WorkingDirectory = '{working_dir}';\n\
-             }};\n\
-             $customIcon = '{custom_icon}';\n\
-             if ($customIcon -and (Test-Path $customIcon)) {{\n\
-                 $Shortcut.IconLocation = \"$customIcon,0\";\n\
-             }} elseif ($steamIcon -and (Test-Path $steamIcon)) {{\n\
-                 $Shortcut.IconLocation = \"$steamIcon,0\";\n\
-             }} else {{\n\
-                 $Shortcut.IconLocation = '{target_exe},0';\n\
-             }};\n\
-             $Shortcut.Save();\n",
-            game_id = game_id.replace("'", "''"),
-            clean_title = clean_title.replace("'", "''"),
-            final_title = final_title.replace("'", "''"),
-            target_exe = target_exe.replace("'", "''"),
-            working_dir = working_dir.replace("'", "''"),
-            custom_icon = custom_icon.replace("'", "''"),
-            is_isolated = if is_isolated { "true" } else { "false" },
-            current_exe = current_exe.replace("'", "''"),
-            current_exe_dir = current_exe_dir.replace("'", "''"),
-        );
+                 }}\n\
+             }} catch {{}};\n\
+         }};\n\
+         $userDesktop = [System.Environment]::GetFolderPath([System.Environment+SpecialFolder]::Desktop);\n\
+         if (-not (Test-Path $userDesktop)) {{\n\
+             $userDesktop = [System.IO.Path]::Combine($env:USERPROFILE, 'Desktop');\n\
+         }};\n\
+         $shortcutPath = [System.IO.Path]::Combine($userDesktop, '{final_title}.lnk');\n\
+         $Shortcut = $WshShell.CreateShortcut($shortcutPath);\n\
+         if ('{is_isolated}' -eq 'true') {{\n\
+             $Shortcut.TargetPath = '{current_exe}';\n\
+             $Shortcut.Arguments = '--launch-game {game_id}';\n\
+             $Shortcut.WorkingDirectory = '{current_exe_dir}';\n\
+         }} else {{\n\
+             $Shortcut.TargetPath = '{target_exe}';\n\
+             $Shortcut.WorkingDirectory = '{working_dir}';\n\
+         }};\n\
+         $customIcon = '{custom_icon}';\n\
+         if ($customIcon -and (Test-Path $customIcon)) {{\n\
+             $Shortcut.IconLocation = \"$customIcon,0\";\n\
+         }} elseif ($steamIcon -and (Test-Path $steamIcon)) {{\n\
+             $Shortcut.IconLocation = \"$steamIcon,0\";\n\
+         }} else {{\n\
+             $Shortcut.IconLocation = '{target_exe},0';\n\
+         }};\n\
+         $Shortcut.Save();\n",
+        game_id = game_id.replace("'", "''"),
+        clean_title = final_title.replace("'", "''"),
+        final_title = final_title.replace("'", "''"),
+        target_exe = target_exe.replace("'", "''"),
+        working_dir = working_dir.replace("'", "''"),
+        custom_icon = custom_icon.replace("'", "''"),
+        is_isolated = if is_isolated { "true" } else { "false" },
+        current_exe = current_exe.replace("'", "''"),
+        current_exe_dir = current_exe_dir.replace("'", "''"),
+    );
 
-        let utf16: Vec<u8> = ps_script.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
-        let encoded = base64_encode(&utf16);
+    let utf16: Vec<u8> = ps_script.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+    let encoded = base64_encode(&utf16);
 
-        let output = create_command("powershell")
-            .args(&["-NoProfile", "-NonInteractive", "-EncodedCommand", &encoded])
-            .output();
+    let output = create_command("powershell")
+        .args(&["-NoProfile", "-NonInteractive", "-EncodedCommand", &encoded])
+        .output()
+        .map_err(|e| format!("ไม่สามารถเรียกใช้งาน PowerShell เพื่อสร้าง Shortcut ได้: {}", e))?;
 
-        if let Ok(out) = output {
-            #[cfg(target_os = "windows")]
-            unsafe {
-                #[link(name = "shell32")]
-                extern "system" {
-                    fn SHChangeNotify(wEventId: i32, uFlags: u32, dwItem1: *const std::ffi::c_void, dwItem2: *const std::ffi::c_void);
-                }
-                SHChangeNotify(0x08000000, 0x1000, std::ptr::null(), std::ptr::null());
-            }
-            return out.status.success();
-        }
+    if !output.status.success() {
+        let err_text = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        let fallback_err = if !err_text.is_empty() {
+            err_text
+        } else {
+            String::from_utf8_lossy(&output.stdout).trim().to_string()
+        };
+        return Err(if !fallback_err.is_empty() {
+            format!("สร้าง Shortcut ล้มเหลว: {}", fallback_err)
+        } else {
+            "สร้าง Shortcut บน Desktop ไม่สำเร็จ (สิทธิ์การเข้าถึงถูกปฏิเสธ)".to_string()
+        });
     }
-    false
+
+    #[cfg(target_os = "windows")]
+    unsafe {
+        #[link(name = "shell32")]
+        extern "system" {
+            fn SHChangeNotify(wEventId: i32, uFlags: u32, dwItem1: *const std::ffi::c_void, dwItem2: *const std::ffi::c_void);
+        }
+        SHChangeNotify(0x08000000, 0x1000, std::ptr::null(), std::ptr::null());
+    }
+
+    Ok(())
 }
 
 fn remove_desktop_shortcut_internal(game_id: &str, title: &str) -> bool {
-    let clean_title = title.replace(|c: char| ['\\', '/', ':', '*', '?', '"', '<', '>', '|'].contains(&c), "");
-    let clean_title = clean_title.trim();
-    let final_title = if clean_title.is_empty() { game_id } else { clean_title };
+    let final_title = clean_shortcut_title(title, game_id);
 
     let ps_script = format!(
         "$WshShell = New-Object -ComObject WScript.Shell;\n\
@@ -1277,7 +1312,7 @@ fn remove_desktop_shortcut_internal(game_id: &str, title: &str) -> bool {
              }};\n\
          }};\n",
         game_id = game_id.replace("'", "''"),
-        clean_title = clean_title.replace("'", "''"),
+        clean_title = final_title.replace("'", "''"),
         final_title = final_title.replace("'", "''")
     );
 
@@ -2050,7 +2085,7 @@ fn create_desktop_shortcut(
     title: String,
     game_folder: Option<String>,
     icon_filename: Option<String>,
-) -> bool {
+) -> Result<bool, String> {
     let folder = game_folder.as_deref().unwrap_or("");
     let diby_receipt_path = get_diby_dir(&app).join("patches").join(format!("{}.json", game_id));
     let mut is_isolated = false;
@@ -2069,15 +2104,19 @@ fn create_desktop_shortcut(
     if is_isolated {
         if let Some(ref iso_path) = isolated_target_path {
             if std::path::Path::new(iso_path).exists() {
-                return create_desktop_shortcut_internal(&game_id, iso_path, &exe_filename, &title, icon_filename.as_deref(), true);
+                create_desktop_shortcut_internal(&game_id, iso_path, &exe_filename, &title, icon_filename.as_deref(), true)?;
+                return Ok(true);
             }
         }
     }
 
     if let Some(install_path) = get_game_install_path(&game_id, folder, &exe_filename) {
-        return create_desktop_shortcut_internal(&game_id, &install_path, &exe_filename, &title, icon_filename.as_deref(), is_isolated);
+        create_desktop_shortcut_internal(&game_id, &install_path, &exe_filename, &title, icon_filename.as_deref(), is_isolated)?;
+        return Ok(true);
     }
-    false
+
+    let clean_name = clean_shortcut_title(&title, &game_id);
+    Err(format!("ไม่พบโฟลเดอร์ติดตั้งของเกม [{}] ในเครื่อง กรุณาตรวจสอบว่าได้ติดตั้งเกมจาก Steam เรียบร้อยแล้วหรือไม่", clean_name))
 }
 
 #[tauri::command]
@@ -2539,7 +2578,7 @@ async fn install_patch(
         } else {
             &install_path
         };
-        create_desktop_shortcut_internal(&game_id, shortcut_target_dir, &exe_filename, &title, icon_filename.as_deref(), should_isolate);
+        let _ = create_desktop_shortcut_internal(&game_id, shortcut_target_dir, &exe_filename, &title, icon_filename.as_deref(), should_isolate);
     }
     
     let shortcut_title = if create_shortcut && !exe_filename.is_empty() {

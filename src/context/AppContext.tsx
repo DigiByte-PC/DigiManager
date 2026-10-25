@@ -1399,7 +1399,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             const fullCmd = generateLaunchOptionCommand(installedPath || gameFolder, game.patch_launch_options_template);
             showLaunchOptionGuidance(game.game_id, game.title, fullCmd, game.hero_image || game.header_image);
           } else if (createShortcut) {
-            const cleanName = effectiveTitle.replace(/[\\/:*?"<>|]/g, '').trim() || game.game_id;
+            const cleanName = effectiveTitle.replace(/[\\/:*?"<>|®™©•]/g, '').replace(/\s+/g, ' ').trim() || game.game_id;
             const shortcutName = `${cleanName}.lnk`;
             await showAlert(
               'สำเร็จ', 
@@ -2063,24 +2063,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const effectiveTitle = (game.patch_shortcut_name && game.patch_shortcut_name.trim())
         ? game.patch_shortcut_name.trim()
         : game.title;
+      const cleanTitle = effectiveTitle.replace(/[\\/:*?"<>|®™©•]/g, '').replace(/\s+/g, ' ').trim() || game.game_id;
 
       const isIsolated = !!game.patch_isolate_folder;
-      const isolatedFolder = game.patch_isolated_folder_name?.trim() || `${effectiveTitle} (Isolated)`;
+      const isolatedFolder = game.patch_isolated_folder_name?.trim() || `${cleanTitle} (Isolated)`;
       const targetFolder = isIsolated ? isolatedFolder : (game.patch_game_folder || null);
 
       const success = await invoke<boolean>('create_desktop_shortcut', {
         gameId: game.steam_parent_id || game.game_id,
         exeFilename: exeFilename,
-        title: effectiveTitle,
+        title: cleanTitle,
         gameFolder: targetFolder,
         iconFilename: game.patch_icon_filename || null
       });
 
       if (success) {
-        const cleanName = effectiveTitle.replace(/[\\/:*?"<>|]/g, '').trim() || game.game_id;
         await showAlert(
           'สร้าง Shortcut สำเร็จ',
-          `สร้าง Shortcut "${cleanName}.lnk" บน Desktop ของคุณเรียบร้อยแล้ว`,
+          `สร้าง Shortcut "${cleanTitle}.lnk" บน Desktop ของคุณเรียบร้อยแล้ว`,
           game.game_id,
           game.hero_image || game.header_image
         );
@@ -2092,9 +2092,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           game.hero_image || game.header_image
         );
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error('Failed to create shortcut:', err);
-      await showAlert('ข้อผิดพลาด', String(err), game.game_id);
+      const msg = typeof err === 'string' ? err : (err?.message || String(err) || 'ไม่สามารถสร้าง Shortcut ได้');
+      await showAlert('สร้าง Shortcut ไม่สำเร็จ', msg, game.game_id, game.hero_image || game.header_image);
     }
   };
 
