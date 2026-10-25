@@ -20,6 +20,21 @@ fn create_command(program: &str) -> std::process::Command {
     cmd
 }
 
+fn is_elevated() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        create_command("net")
+            .args(&["session"])
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
+    }
+}
+
 fn is_steam_running() -> bool {
     if cfg!(target_os = "windows") {
         let output = create_command("tasklist")
@@ -1664,18 +1679,26 @@ pub fn launch_game_dynamic(app: &tauri::AppHandle, game_id: &str) -> Result<(), 
             );
             if std::fs::write(&vbs_path, vbs_content).is_ok() {
                 temp_vbs_to_clean = Some(vbs_path.clone());
-                create_command("powershell")
-                    .args(&[
-                        "-NoProfile",
-                        "-Command",
-                        &format!(
-                            "Start-Process -FilePath 'wscript.exe' -ArgumentList '\"{}\"' -WorkingDirectory '{}' -Verb RunAs -Wait",
-                            vbs_path.to_string_lossy(),
-                            folder_a_clone.to_string_lossy()
-                        ),
-                    ])
-                    .spawn()
-                    .ok()
+                if is_elevated() {
+                    create_command("wscript.exe")
+                        .arg(&vbs_path)
+                        .current_dir(&folder_a_clone)
+                        .spawn()
+                        .ok()
+                } else {
+                    create_command("powershell")
+                        .args(&[
+                            "-NoProfile",
+                            "-Command",
+                            &format!(
+                                "Start-Process -FilePath 'wscript.exe' -ArgumentList '\"{}\"' -WorkingDirectory '{}' -Verb RunAs -Wait",
+                                vbs_path.to_string_lossy(),
+                                folder_a_clone.to_string_lossy()
+                            ),
+                        ])
+                        .spawn()
+                        .ok()
+                }
             } else {
                 create_command("powershell")
                     .args(&[
