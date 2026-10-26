@@ -934,6 +934,160 @@ async fn clear_game_cache(
     }).await.map_err(|e| format!("Task failed: {}", e))?
 }
 
+#[derive(serde::Serialize, Clone, Debug)]
+struct ClearSteamDeepCacheResult {
+    appinfo_deleted: bool,
+    packageinfo_deleted: bool,
+    appcache_files_deleted: usize,
+    downloading_cleaned: bool,
+    temp_cleaned: bool,
+    steam_restarted: bool,
+    details: Vec<String>,
+}
+
+#[tauri::command]
+async fn clear_steam_deep_cache(restart_steam: bool) -> Result<ClearSteamDeepCacheResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut details: Vec<String> = Vec::new();
+
+        // 1. Force close Steam thoroughly to release file locks on appinfo.vdf
+        if cfg!(target_os = "windows") {
+            kill_steam_thoroughly();
+            details.push("ปิดการทำงานของ Steam เรียบร้อย".to_string());
+        }
+
+        // 2. Locate Steam directory
+        let mut steam_path = r"C:\Program Files (x86)\Steam".to_string();
+        if let Some((path, _)) = get_steam_registry_values() {
+            if !path.is_empty() {
+                steam_path = path;
+            }
+        }
+        let steam_dir = std::path::Path::new(&steam_path);
+        if !steam_dir.exists() {
+            return Err("ไม่พบโฟลเดอร์ติดตั้งของ Steam ในเครื่อง".to_string());
+        }
+
+        // 3. Delete appinfo.vdf and packageinfo.vdf in appcache
+        let appcache_dir = steam_dir.join("appcache");
+        let mut appinfo_deleted = false;
+        let mut packageinfo_deleted = false;
+        let mut appcache_files_deleted = 0;
+
+        if appcache_dir.exists() {
+            let appinfo_path = appcache_dir.join("appinfo.vdf");
+            if appinfo_path.exists() {
+                if let Ok(meta) = appinfo_path.metadata() {
+                    let mut perms = meta.permissions();
+                    perms.set_readonly(false);
+                    let _ = std::fs::set_permissions(&appinfo_path, perms);
+                }
+                if std::fs::remove_file(&appinfo_path).is_ok() {
+                    appinfo_deleted = true;
+                    details.push("ลบไฟล์ appcache/appinfo.vdf สำเร็จ".to_string());
+                }
+            }
+
+            let packageinfo_path = appcache_dir.join("packageinfo.vdf");
+            if packageinfo_path.exists() {
+                if let Ok(meta) = packageinfo_path.metadata() {
+                    let mut perms = meta.permissions();
+                    perms.set_readonly(false);
+                    let _ = std::fs::set_permissions(&packageinfo_path, perms);
+                }
+                if std::fs::remove_file(&packageinfo_path).is_ok() {
+                    packageinfo_deleted = true;
+                    details.push("ลบไฟล์ appcache/packageinfo.vdf สำเร็จ".to_string());
+                }
+            }
+
+            // Clean subfolders like httpcache and stats
+            let cache_subs = ["httpcache", "stats"];
+            for sub in &cache_subs {
+                let sub_path = appcache_dir.join(sub);
+                if sub_path.exists() {
+                    if std::fs::remove_dir_all(&sub_path).is_ok() {
+                        appcache_files_deleted += 1;
+                    }
+                }
+            }
+        }
+
+        // 4. Clean downloading and temp folders across all steam libraries
+        let library_paths = get_all_steam_library_paths();
+        let mut downloading_cleaned = false;
+        let mut temp_cleaned = false;
+
+        for lib in &library_paths {
+            let steamapps_dir = std::path::PathBuf::from(lib).join("steamapps");
+
+            let downloading_dir = steamapps_dir.join("downloading");
+            if downloading_dir.exists() {
+                if let Ok(entries) = std::fs::read_dir(&downloading_dir) {
+                    for entry in entries.flatten() {
+                        let p = entry.path();
+                        if p.is_dir() {
+                            let _ = std::fs::remove_dir_all(&p);
+                        } else {
+                            let _ = std::fs::remove_file(&p);
+                        }
+                        downloading_cleaned = true;
+                    }
+                }
+            }
+
+            let temp_dir = steamapps_dir.join("temp");
+            if temp_dir.exists() {
+                if let Ok(entries) = std::fs::read_dir(&temp_dir) {
+                    for entry in entries.flatten() {
+                        let p = entry.path();
+                        if p.is_dir() {
+                            let _ = std::fs::remove_dir_all(&p);
+                        } else {
+                            let _ = std::fs::remove_file(&p);
+                        }
+                        temp_cleaned = true;
+                    }
+                }
+            }
+        }
+
+        if downloading_cleaned {
+            details.push("ล้างแคชโฟลเดอร์ downloading เรียบร้อย".to_string());
+        }
+        if temp_cleaned {
+            details.push("ล้างแคชโฟลเดอร์ temp เรียบร้อย".to_string());
+        }
+
+        // 5. Restart Steam if requested
+        let mut steam_restarted = false;
+        if restart_steam {
+            let steam_exe = steam_dir.join("steam.exe");
+            if steam_exe.exists() {
+                let _ = std::process::Command::new(&steam_exe).spawn();
+                steam_restarted = true;
+                details.push("เปิดโปรแกรม Steam ใหม่อัตโนมัติแล้ว".to_string());
+            } else {
+                let _ = std::process::Command::new("cmd")
+                    .args(&["/C", "start", "steam://"])
+                    .spawn();
+                steam_restarted = true;
+            }
+        }
+
+        Ok(ClearSteamDeepCacheResult {
+            appinfo_deleted,
+            packageinfo_deleted,
+            appcache_files_deleted,
+            downloading_cleaned,
+            temp_cleaned,
+            steam_restarted,
+            details,
+        })
+    }).await.map_err(|e| format!("Task failed: {}", e))?
+}
+
+
 fn query_install_location(registry_key: &str) -> Option<String> {
     let output = create_command("reg")
         .args(&["query", registry_key, "/v", "InstallLocation"])
@@ -4240,6 +4394,7 @@ pub fn run() {
             open_depotcache_folder,
             restart_steam,
             clear_game_cache,
+            clear_steam_deep_cache,
             resolve_remote_endpoint,
             open_steam_uri,
             fix_game_error54,

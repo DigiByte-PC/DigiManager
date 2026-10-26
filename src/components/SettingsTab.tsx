@@ -7,7 +7,8 @@ import {
   ArrowUpCircle, 
   AlertCircle, 
   FileText,
-  Download
+  Download,
+  X
 } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
 import { useAppContext } from '../context/AppContext';
@@ -37,6 +38,10 @@ export const SettingsTab: React.FC = () => {
   const [isCheckingUpdate, setIsCheckingUpdate] = useState(false);
   const [isClearingCache, setIsClearingCache] = useState(false);
   const [cacheCleared, setCacheCleared] = useState(false);
+  const [showClearCacheModal, setShowClearCacheModal] = useState<boolean>(false);
+  const [clearDigiCache, setClearDigiCache] = useState<boolean>(true);
+  const [clearSteamDeepCache, setClearSteamDeepCache] = useState<boolean>(true);
+  const [restartSteamAfterClear, setRestartSteamAfterClear] = useState<boolean>(true);
 
   // Dynamic pixel-perfect sync between progress bar and ambient background line
   const cardRef = useRef<HTMLDivElement>(null);
@@ -166,19 +171,39 @@ export const SettingsTab: React.FC = () => {
     }
   };
 
-  const handleClearCache = async () => {
+  const handleConfirmClearCache = async () => {
+    if (!clearDigiCache && !clearSteamDeepCache) {
+      (window as any).showToast('แจ้งเตือน', 'กรุณาเลือกอย่างน้อยหนึ่งรายการที่ต้องการล้างแคช', 'info');
+      return;
+    }
+
     setIsClearingCache(true);
     try {
-      if (user) {
+      if (clearSteamDeepCache) {
+        await invoke('clear_steam_deep_cache', {
+          restartSteam: restartSteamAfterClear,
+        });
+      }
+
+      if (clearDigiCache && user) {
         localStorage.removeItem(`ownedGames_${user.username}`);
         localStorage.removeItem(`luaExistsMap_${user.username}`);
         await fetchOwnedGames(user.username, true);
       }
+
+      setShowClearCacheModal(false);
       setCacheCleared(true);
-      (window as any).showToast('ล้างแคชสำเร็จ', 'ล้างข้อมูลแคชชั่วคราวและซิงค์ใหม่เรียบร้อยแล้ว', 'success');
-      setTimeout(() => setCacheCleared(false), 3000);
-    } catch (err) {
+      (window as any).showToast(
+        'ล้างแคชสำเร็จ',
+        clearSteamDeepCache
+          ? 'ลบ appinfo.vdf, แคช Steam และรีเฟรชระบบเรียบร้อยแล้ว'
+          : 'ล้างข้อมูลแคชชั่วคราวและซิงค์ใหม่เรียบร้อยแล้ว',
+        'success'
+      );
+      setTimeout(() => setCacheCleared(false), 3500);
+    } catch (err: any) {
       console.error('Failed to clear cache:', err);
+      (window as any).showToast('เกิดข้อผิดพลาดในการล้างแคช', String(err?.message || err), 'error');
     } finally {
       setIsClearingCache(false);
     }
@@ -458,15 +483,20 @@ export const SettingsTab: React.FC = () => {
         </div>
 
         <div className="bg-[#121214]/90 rounded-2xl p-5 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="space-y-0.5 max-w-[560px]">
-            <p className="text-sm font-bold text-zinc-200">ล้างข้อมูลแคชชั่วคราว</p>
-            <p className="text-xs text-zinc-450">
-              ล้างแคชรายการเกมและข้อมูลชั่วคราวในเครื่องเพื่อบังคับซิงค์ข้อมูลใหม่จากเซิร์ฟเวอร์
+          <div className="space-y-1 max-w-[560px]">
+            <div className="flex items-center gap-2">
+              <p className="text-sm font-bold text-zinc-200">ล้างข้อมูลแคชระบบ & Steam</p>
+              <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-400 border border-amber-500/20">
+                รวม appinfo.vdf
+              </span>
+            </div>
+            <p className="text-xs text-zinc-450 leading-relaxed">
+              ล้างแคชรายการเกม และลบไฟล์แคช Steam (appinfo.vdf, packageinfo.vdf, downloading) เพื่อแก้ปัญหาดาวน์โหลด 0 B หรือข้อมูลค้าง
             </p>
           </div>
           <button
             disabled={isClearingCache}
-            onClick={handleClearCache}
+            onClick={() => setShowClearCacheModal(true)}
             className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1.5 flex-shrink-0 cursor-pointer ${
               cacheCleared
                 ? 'bg-emerald-500/20 text-emerald-400'
@@ -489,6 +519,156 @@ export const SettingsTab: React.FC = () => {
           </button>
         </div>
       </div>
+
+      {/* Clear Cache Confirmation Modal */}
+      {showClearCacheModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-fade-in font-sans">
+          <div className="bg-zinc-950 border border-zinc-800/90 rounded-2xl w-full max-w-lg overflow-hidden shadow-2xl animate-modal-in flex flex-col">
+            
+            {/* Header */}
+            <div className="flex items-center justify-between p-5 border-b border-zinc-850">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-rose-500/10 border border-rose-500/20 flex items-center justify-center text-rose-400 flex-shrink-0">
+                  <Trash2 className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-bold text-zinc-100">ยืนยันการล้างข้อมูลแคช</h3>
+                  <p className="text-xs text-zinc-400 mt-0.5">
+                    เลือกรายการแคชที่ต้องการล้างเพื่อแก้ปัญหาหรือรีเฟรชระบบ
+                  </p>
+                </div>
+              </div>
+              <button
+                disabled={isClearingCache}
+                onClick={() => setShowClearCacheModal(false)}
+                className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900 transition-colors cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Content / Checklist */}
+            <div className="p-5 space-y-3.5">
+              
+              {/* Option 1: Steam Deep Cache */}
+              <label 
+                className={`flex items-start gap-3.5 p-3.5 rounded-xl border transition-all cursor-pointer select-none ${
+                  clearSteamDeepCache 
+                    ? 'bg-rose-500/5 border-rose-500/30' 
+                    : 'bg-zinc-900/40 border-zinc-850 hover:border-zinc-800'
+                }`}
+              >
+                <input
+                  type="checkbox"
+                  checked={clearSteamDeepCache}
+                  onChange={(e) => setClearSteamDeepCache(e.target.checked)}
+                  disabled={isClearingCache}
+                  className="mt-0.5 w-4 h-4 rounded border-zinc-700 text-rose-500 focus:ring-0 focus:ring-offset-0 bg-zinc-900 cursor-pointer accent-rose-500"
+                />
+                <div className="space-y-1 flex-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-zinc-200">
+                      ล้างแคช Steam เชิงลึก (ลบ appinfo.vdf)
+                    </span>
+                    <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-400 border border-amber-500/25">
+                      แก้บั๊กโหลด 0 B
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-zinc-450 leading-relaxed">
+                    ปิด Steam อัตโนมัติ, ลบไฟล์ <span className="text-zinc-300 font-medium">appinfo.vdf</span> และ <span className="text-zinc-300 font-medium">packageinfo.vdf</span> ในโฟลเดอร์ appcache และล้างไฟล์ค้างในโฟลเดอร์ downloading
+                  </p>
+
+                  {/* Sub-option: Restart Steam */}
+                  {clearSteamDeepCache && (
+                    <div className="pt-2">
+                      <label 
+                        className="flex items-center gap-2 text-[11px] text-zinc-300 cursor-pointer hover:text-white"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={restartSteamAfterClear}
+                          onChange={(e) => setRestartSteamAfterClear(e.target.checked)}
+                          disabled={isClearingCache}
+                          className="w-3.5 h-3.5 rounded border-zinc-700 bg-zinc-900 cursor-pointer accent-rose-500"
+                        />
+                        <span>เปิดโปรแกรม Steam ใหม่อัตโนมัติหลังล้างเสร็จ</span>
+                      </label>
+                    </div>
+                  )}
+                </div>
+              </label>
+
+              {/* Option 2: DigiManager Cache */}
+              <label 
+                className={`flex items-start gap-3.5 p-3.5 rounded-xl border transition-all cursor-pointer select-none ${
+                  clearDigiCache 
+                    ? 'bg-zinc-900/80 border-zinc-750' 
+                    : 'bg-zinc-900/40 border-zinc-850 hover:border-zinc-800'
+                }`}
+              >
+                <input
+                  type="checkbox"
+                  checked={clearDigiCache}
+                  onChange={(e) => setClearDigiCache(e.target.checked)}
+                  disabled={isClearingCache}
+                  className="mt-0.5 w-4 h-4 rounded border-zinc-700 text-rose-500 focus:ring-0 focus:ring-offset-0 bg-zinc-900 cursor-pointer accent-rose-500"
+                />
+                <div className="space-y-1 flex-1">
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs font-bold text-zinc-200">
+                      ล้างแคชโปรแกรม DigiManager
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-zinc-450 leading-relaxed">
+                    ล้างแคชรายการเกมและข้อมูลในเครื่อง เพื่อบังคับโหลดซิงค์ข้อมูลใหม่ล่าสุดจากเซิร์ฟเวอร์
+                  </p>
+                </div>
+              </label>
+
+              {/* Notice */}
+              {clearSteamDeepCache && (
+                <div className="flex items-start gap-2.5 p-3 rounded-xl bg-amber-500/10 border border-amber-500/20 text-amber-300 text-[11px] leading-relaxed">
+                  <AlertCircle className="w-4 h-4 flex-shrink-0 mt-0.5 text-amber-400" />
+                  <span>
+                    โปรแกรมจะทำการปิด Steam ชั่วคราวเพื่อปลดล็อกไฟล์ระบบ จากนั้นจะเริ่มสร้างแคชใหม่ที่สะอาดในครั้งถัดไปที่เปิด Steam
+                  </span>
+                </div>
+              )}
+
+            </div>
+
+            {/* Footer */}
+            <div className="flex items-center justify-end gap-2.5 p-5 border-t border-zinc-850 bg-zinc-900/30">
+              <button
+                disabled={isClearingCache}
+                onClick={() => setShowClearCacheModal(false)}
+                className="px-4 py-2 rounded-xl text-xs font-semibold text-zinc-400 hover:text-zinc-200 hover:bg-zinc-850 transition-colors cursor-pointer"
+              >
+                ยกเลิก
+              </button>
+              <button
+                disabled={isClearingCache || (!clearDigiCache && !clearSteamDeepCache)}
+                onClick={handleConfirmClearCache}
+                className="px-5 py-2 rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white transition-all flex items-center gap-2 shadow-lg shadow-rose-950/40 cursor-pointer"
+              >
+                {isClearingCache ? (
+                  <>
+                    <LoadingSpinner className="w-3.5 h-3.5" />
+                    <span>กำลังดำเนินการ...</span>
+                  </>
+                ) : (
+                  <>
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>ดำเนินการล้างแคช</span>
+                  </>
+                )}
+              </button>
+            </div>
+
+          </div>
+        </div>
+      )}
 
       {/* 4. Minimal About & Footer */}
       <div className="pt-6 pb-2 border-t border-zinc-800/85 flex items-center justify-between text-xs text-zinc-500">
