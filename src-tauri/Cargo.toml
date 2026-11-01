@@ -12,7 +12,7 @@ edition = "2021"
 # to make the lib name unique and wouldn't conflict with the bin name.
 # This seems to be only an issue on Windows, see https://github.com/rust-lang/cargo/issues/8519
 name = "digimanager_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+crate-type = ["lib"]
 
 [[bin]]
 name = "DigiManager"
@@ -31,3 +31,6 @@ reqwest = { version = "0.12", features = ["blocking", "json"] }
 zip = "1.0"
 rfd = "0.15"
 
+[profile.dev]
+# Reduce debug symbol size (line-tables only) to save gigabytes of disk space
+debug = 1

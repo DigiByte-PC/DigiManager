@@ -11,7 +11,7 @@ import {
   Sparkles, 
   AlertCircle
 } from 'lucide-react';
-import { useAppContext } from '../context/AppContext';
+import { useAppContext, generateLaunchOptionCommand } from '../context/AppContext';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { LoadingSpinner } from './LoadingSpinner';
@@ -454,6 +454,37 @@ export const PatchSetupModal: React.FC = () => {
 
       if (!hasError) {
         showToast('ตั้งค่าเกมเสร็จสมบูรณ์', `ดำเนินการครบทุกขั้นตอนสำหรับ ${game.title} เรียบร้อยแล้ว`, 'success');
+        if (hasLaunchOptions) {
+          let installPath = '';
+          try {
+            const resolved = await invoke<string | null>('get_game_install_dir', {
+              gameId: game.steam_parent_id || game.game_id,
+              gameFolder: game.patch_game_folder || null,
+              exeFilename: exeFilename
+            });
+            if (resolved) installPath = resolved;
+          } catch {}
+          if (!installPath) {
+            try {
+              const steamPath = await invoke<string>('get_steam_path');
+              if (steamPath && steamPath !== 'Not Found') {
+                const folder = game.patch_game_folder || cleanTitle;
+                installPath = `${steamPath}\\steamapps\\common\\${folder}`;
+              }
+            } catch {}
+          }
+          const fullCmd = generateLaunchOptionCommand(
+            installPath || game.patch_game_folder || cleanTitle,
+            game.patch_launch_options_template || ''
+          );
+          closePatchSetupModal();
+          showLaunchOptionGuidance(
+            game.game_id,
+            game.title,
+            fullCmd,
+            game.hero_image || game.header_image
+          );
+        }
       }
     } catch (err) {
       console.error('Setup all failed:', err);
@@ -741,12 +772,41 @@ export const PatchSetupModal: React.FC = () => {
                 availableActions.push(
                   <div 
                     key="launchOptions"
-                    onClick={() => {
+                    onClick={async () => {
+                      let installPath = '';
+                      try {
+                        const resolved = await invoke<string | null>('get_game_install_dir', {
+                          gameId: game.steam_parent_id || game.game_id,
+                          gameFolder: game.patch_game_folder || null,
+                          exeFilename: exeFilename
+                        });
+                        if (resolved) {
+                          installPath = resolved;
+                        }
+                      } catch (err) {
+                        console.error('Failed to resolve game install path:', err);
+                      }
+
+                      if (!installPath) {
+                        try {
+                          const steamPath = await invoke<string>('get_steam_path');
+                          if (steamPath && steamPath !== 'Not Found') {
+                            const folder = game.patch_game_folder || cleanTitle;
+                            installPath = `${steamPath}\\steamapps\\common\\${folder}`;
+                          }
+                        } catch {}
+                      }
+
+                      const fullCmd = generateLaunchOptionCommand(
+                        installPath || game.patch_game_folder || cleanTitle,
+                        game.patch_launch_options_template || ''
+                      );
+
                       closePatchSetupModal();
                       showLaunchOptionGuidance(
                         game.game_id,
                         game.title,
-                        game.patch_launch_options_template || '',
+                        fullCmd,
                         game.hero_image || game.header_image
                       );
                     }}

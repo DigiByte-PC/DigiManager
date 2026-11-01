@@ -2232,6 +2232,14 @@ fn check_game_installed(game_id: String, game_folder: Option<String>) -> bool {
 }
 
 #[tauri::command]
+fn get_game_install_dir(game_id: String, game_folder: Option<String>, exe_filename: Option<String>) -> Option<String> {
+    let clean_game_id = game_id.trim();
+    let clean_game_folder = game_folder.as_deref().unwrap_or("").trim();
+    let clean_exe = exe_filename.as_deref().unwrap_or("").trim();
+    get_game_install_path(clean_game_id, clean_game_folder, clean_exe)
+}
+
+#[tauri::command]
 fn create_desktop_shortcut(
     app: tauri::AppHandle,
     game_id: String,
@@ -4399,6 +4407,7 @@ pub fn run() {
             open_steam_uri,
             fix_game_error54,
             check_game_installed,
+            get_game_install_dir,
             check_game_manifests_installed,
             uninstall_game_patch
         ])

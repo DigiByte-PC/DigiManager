@@ -8,7 +8,7 @@
 import { invoke } from '@tauri-apps/api/core';
 
 // 1. Fallback URL ค่าเริ่มต้น (หากยังไม่เคยต่อเน็ตหรืออ่านจากคลาวด์ไม่ได้)
-export const DEFAULT_API_BASE_URL = 'https://comp-plugin-everyday-regarding.trycloudflare.com/D/api';
+export const DEFAULT_API_BASE_URL = 'https://shelf-faqs-telescope-poll.trycloudflare.com/D/api';
 
 // 2. URL สำหรับชี้เป้า API จาก GitHub (Zero-Rebuild Dynamic Resolution)
 export const GITHUB_API_ENDPOINT = 'https://api.github.com/repos/TheDigiByte/DigiManager/contents/endpoint.json';

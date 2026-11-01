@@ -130,6 +130,11 @@ export const LaunchOptionModal: React.FC = () => {
                 }`}>
                   คัดลอกคำสั่ง Launch Option:
                 </span>
+
+                {/* Visual Command Preview */}
+                <div className="bg-zinc-900/90 border border-zinc-800 rounded-xl px-3 py-2 font-mono text-[11px] text-zinc-300 break-all select-all leading-relaxed shadow-inner">
+                  {command}
+                </div>
                 <button
                   onClick={handleCopy}
                   className={`w-full py-2 px-4 rounded-xl text-xs font-semibold transition-all flex items-center justify-center gap-2 shadow-sm active:scale-[0.98] border ${

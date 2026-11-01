@@ -131,7 +131,11 @@ export function generateLaunchOptionCommand(installedPath: string, template: str
   // Normalize leading slashes
   cmdPart = cmdPart.replace(/^[/\\]+/, '');
   
-  const fullTargetExe = `${cleanInstallPath}\\${cmdPart}`;
+  if (/^[a-zA-Z]:/.test(cmdPart)) {
+    return `"${cmdPart}" %command%`;
+  }
+
+  const fullTargetExe = cleanInstallPath ? `${cleanInstallPath}\\${cmdPart}` : cmdPart;
   return `"${fullTargetExe}" %command%`;
 }
 
