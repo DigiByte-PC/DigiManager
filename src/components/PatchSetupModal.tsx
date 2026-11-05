@@ -311,7 +311,8 @@ export const PatchSetupModal: React.FC = () => {
         profileSyncFile: game.profile_sync_file ?? '',
         profileSyncKey: game.profile_sync_key ?? '',
         isolateFolder: game.patch_isolate_folder ?? false,
-        isolatedFolderName: game.patch_isolated_folder_name || null
+        isolatedFolderName: game.patch_isolated_folder_name || null,
+        useUrlShortcut: game.patch_use_url_shortcut ?? false
       });
 
       setPatchStatus('success');
@@ -391,6 +392,7 @@ export const PatchSetupModal: React.FC = () => {
         title: cleanTitle,
         gameFolder: targetFolder,
         iconFilename: game.patch_icon_filename || null,
+        useUrlShortcut: game.patch_use_url_shortcut ?? false,
       });
 
       if (success) {

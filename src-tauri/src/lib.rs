@@ -122,6 +122,8 @@ struct GamePatchReceipt {
     junctions: Option<Vec<String>>,
     #[serde(default)]
     exe_filename: Option<String>,
+    #[serde(default)]
+    use_url_shortcut: Option<bool>,
 }
 
 #[derive(serde::Deserialize, serde::Serialize, Clone, Debug)]
@@ -1295,15 +1297,50 @@ fn clean_shortcut_title(title: &str, fallback_id: &str) -> String {
     }
 }
 
-fn create_desktop_shortcut_internal(game_id: &str, install_path: &str, exe_filename: &str, title: &str, icon_filename: Option<&str>, is_isolated: bool) -> Result<(), String> {
+fn resolve_workspace_executable(base: &str, filename: &str) -> Option<(String, String)> {
+    let clean = clean_executable_input(filename);
+    let relative = std::path::Path::new(&clean);
+    if relative.is_absolute() || relative.components().any(|part| matches!(part,
+        std::path::Component::ParentDir | std::path::Component::RootDir | std::path::Component::Prefix(_))) {
+        return None;
+    }
+    resolve_target_executable(base, &clean).filter(|(path, _)| std::path::Path::new(path).is_file())
+}
+
+fn create_desktop_shortcut_internal(
+    game_id: &str,
+    install_path: &str,
+    exe_filename: &str,
+    title: &str,
+    icon_filename: Option<&str>,
+    is_isolated: bool,
+    use_url_shortcut: bool,
+    fallback_install_path: Option<&str>,
+) -> Result<(), String> {
     let current_exe = std::env::current_exe().map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
     let current_exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_string_lossy().to_string())).unwrap_or_default();
 
-    let (target_exe, working_dir) = resolve_target_executable(install_path, exe_filename)
-        .ok_or_else(|| format!("ไม่พบไฟล์สำหรับเปิดเกม ({}) ในโฟลเดอร์ติดตั้ง", exe_filename))?;
+    // Legacy field name: use_url_shortcut now means the exe is in the base game folder.
+    let exe_source_dir = if use_url_shortcut {
+        fallback_install_path.filter(|p| !p.is_empty()).unwrap_or(install_path)
+    } else {
+        install_path
+    };
+    let (target_exe, working_dir) = resolve_workspace_executable(exe_source_dir, exe_filename)
+        .ok_or_else(|| format!("ไม่พบไฟล์เปิดเกม ({}) ในโฟลเดอร์ที่เลือก: {}", exe_filename, exe_source_dir))?;
+    let should_launch_via_manager = is_isolated;
 
     let final_title = clean_shortcut_title(title, game_id);
-    let custom_icon = resolve_icon_path(install_path, &target_exe, icon_filename).unwrap_or_default();
+
+    // Resolve icon from custom_icon, target_exe, or fallback_install_path
+    let mut custom_icon = resolve_icon_path(install_path, &target_exe, icon_filename).unwrap_or_default();
+    if custom_icon.is_empty() {
+        if let Some(fb_path) = fallback_install_path {
+            if !fb_path.is_empty() && fb_path != install_path {
+                custom_icon = resolve_icon_path(fb_path, &target_exe, icon_filename).unwrap_or_default();
+            }
+        }
+    }
 
     let ps_script = format!(
         "$WshShell = New-Object -ComObject WScript.Shell;\n\
@@ -1373,7 +1410,7 @@ fn create_desktop_shortcut_internal(game_id: &str, install_path: &str, exe_filen
          }};\n\
          $shortcutPath = [System.IO.Path]::Combine($userDesktop, '{final_title}.lnk');\n\
          $Shortcut = $WshShell.CreateShortcut($shortcutPath);\n\
-         if ('{is_isolated}' -eq 'true') {{\n\
+         if ('{should_launch_via_manager}' -eq 'true') {{\n\
              $Shortcut.TargetPath = '{current_exe}';\n\
              $Shortcut.Arguments = '--launch-game {game_id}';\n\
              $Shortcut.WorkingDirectory = '{current_exe_dir}';\n\
@@ -1396,7 +1433,7 @@ fn create_desktop_shortcut_internal(game_id: &str, install_path: &str, exe_filen
         target_exe = target_exe.replace("'", "''"),
         working_dir = working_dir.replace("'", "''"),
         custom_icon = custom_icon.replace("'", "''"),
-        is_isolated = if is_isolated { "true" } else { "false" },
+        should_launch_via_manager = if should_launch_via_manager { "true" } else { "false" },
         current_exe = current_exe.replace("'", "''"),
         current_exe_dir = current_exe_dir.replace("'", "''"),
     );
@@ -1767,6 +1804,14 @@ pub fn launch_game_dynamic(app: &tauri::AppHandle, game_id: &str) -> Result<(), 
 
     let receipt = match receipt_opt {
         Some(r) if r.is_isolated == Some(true) => r,
+        Some(r) if r.use_url_shortcut == Some(true) => {
+            let filename = r.exe_filename.as_deref().unwrap_or("");
+            let (target, working_dir) = resolve_workspace_executable(&r.install_path, filename)
+                .ok_or_else(|| format!("ไม่พบไฟล์เปิดเกม ({}) ในโฟลเดอร์หลัก", filename))?;
+            create_command(&target).current_dir(&working_dir).spawn()
+                .map_err(|err| format!("เปิดเกมไม่สำเร็จ: {}", err))?;
+            return Ok(());
+        }
         _ => {
             let steam_uri = format!("steam://run/{}", game_id);
             let _ = create_command("rundll32")
@@ -1791,6 +1836,16 @@ pub fn launch_game_dynamic(app: &tauri::AppHandle, game_id: &str) -> Result<(), 
 
     // Step A: Failsafe revert any previous stale active patch in folder_a
     revert_active_patch(&folder_a);
+
+    let target_filename = receipt.exe_filename.as_deref().filter(|name| !name.trim().is_empty())
+        .map(str::to_string).unwrap_or_else(|| format!("{}.exe", game_id));
+    let exe_source = if receipt.use_url_shortcut == Some(true) { &folder_a } else { &folder_b };
+    let (source_exe, _) = resolve_workspace_executable(&exe_source.to_string_lossy(), &target_filename)
+        .ok_or_else(|| format!("ไม่พบไฟล์เปิดเกม ({}) ในโฟลเดอร์ที่เลือก: {}", target_filename, exe_source.display()))?;
+    let relative_exe = std::path::Path::new(&source_exe).strip_prefix(exe_source)
+        .map_err(|_| "ตำแหน่งไฟล์เปิดเกมอยู่นอกโฟลเดอร์ที่เลือก".to_string())?.to_path_buf();
+    // Patch executables are launched from the base game after deployment as before.
+    let target_path = folder_a.join(relative_exe);
 
     // Step B: Deploy patch files from B into A
     let mut deployed_files: Vec<String> = Vec::new();
@@ -1837,17 +1892,6 @@ pub fn launch_game_dynamic(app: &tauri::AppHandle, game_id: &str) -> Result<(), 
     if let Ok(marker_json) = serde_json::to_string_pretty(&marker) {
         let _ = std::fs::write(folder_a.join(".digi_active_patch.json"), marker_json.as_bytes());
     }
-
-    let target_filename = if let Some(ref name) = receipt.exe_filename {
-        if !name.is_empty() {
-            name.clone()
-        } else {
-            format!("{}.exe", game_id)
-        }
-    } else {
-        format!("{}.exe", game_id)
-    };
-    let target_path = folder_a.join(&target_filename);
 
     let folder_a_clone = folder_a.clone();
     let target_path_clone = target_path.clone();
@@ -2247,33 +2291,60 @@ fn create_desktop_shortcut(
     title: String,
     game_folder: Option<String>,
     icon_filename: Option<String>,
+    use_url_shortcut: Option<bool>,
 ) -> Result<bool, String> {
     let folder = game_folder.as_deref().unwrap_or("");
     let diby_receipt_path = get_diby_dir(&app).join("patches").join(format!("{}.json", game_id));
     let mut is_isolated = false;
+    let mut receipt_use_url = false;
     let mut isolated_target_path: Option<String> = None;
+    let mut receipt_install_path: Option<String> = None;
+
     if diby_receipt_path.exists() {
         if let Ok(content) = std::fs::read_to_string(&diby_receipt_path) {
             if let Ok(receipt) = serde_json::from_str::<GamePatchReceipt>(&content) {
                 is_isolated = receipt.is_isolated == Some(true);
+                receipt_use_url = receipt.use_url_shortcut == Some(true);
                 if is_isolated && receipt.isolated_path.is_some() {
                     isolated_target_path = receipt.isolated_path;
                 }
+                receipt_install_path = Some(receipt.install_path);
             }
         }
     }
 
+    let should_use_url = use_url_shortcut.unwrap_or(receipt_use_url);
+    let steam_install_path = receipt_install_path.or_else(|| get_game_install_path(&game_id, folder, &exe_filename));
+
     if is_isolated {
         if let Some(ref iso_path) = isolated_target_path {
             if std::path::Path::new(iso_path).exists() {
-                create_desktop_shortcut_internal(&game_id, iso_path, &exe_filename, &title, icon_filename.as_deref(), true)?;
+                create_desktop_shortcut_internal(
+                    &game_id,
+                    iso_path,
+                    &exe_filename,
+                    &title,
+                    icon_filename.as_deref(),
+                    true,
+                    should_use_url,
+                    steam_install_path.as_deref(),
+                )?;
                 return Ok(true);
             }
         }
     }
 
-    if let Some(install_path) = get_game_install_path(&game_id, folder, &exe_filename) {
-        create_desktop_shortcut_internal(&game_id, &install_path, &exe_filename, &title, icon_filename.as_deref(), is_isolated)?;
+    if let Some(ref install_path) = steam_install_path {
+        create_desktop_shortcut_internal(
+            &game_id,
+            install_path,
+            &exe_filename,
+            &title,
+            icon_filename.as_deref(),
+            is_isolated,
+            should_use_url,
+            None,
+        )?;
         return Ok(true);
     }
 
@@ -2480,6 +2551,7 @@ async fn install_patch(
     icon_filename: Option<String>,
     isolate_folder: Option<bool>,
     isolated_folder_name: Option<String>,
+    use_url_shortcut: Option<bool>,
 ) -> Result<String, String> {
     set_patch_cancelled(false);
     let install_path = match get_game_install_path(&game_id, &game_folder, &exe_filename) {
@@ -2740,7 +2812,17 @@ async fn install_patch(
         } else {
             &install_path
         };
-        let _ = create_desktop_shortcut_internal(&game_id, shortcut_target_dir, &exe_filename, &title, icon_filename.as_deref(), should_isolate);
+        let should_use_url = use_url_shortcut.unwrap_or(false);
+        let _ = create_desktop_shortcut_internal(
+            &game_id,
+            shortcut_target_dir,
+            &exe_filename,
+            &title,
+            icon_filename.as_deref(),
+            should_isolate,
+            should_use_url,
+            Some(&install_path),
+        );
     }
     
     let shortcut_title = if create_shortcut && !exe_filename.is_empty() {
@@ -2760,6 +2842,7 @@ async fn install_patch(
         isolated_path: if should_isolate { Some(effective_target_dir.clone()) } else { None },
         junctions: None,
         exe_filename: if !exe_filename.is_empty() { Some(exe_filename.clone()) } else { None },
+        use_url_shortcut: if use_url_shortcut.unwrap_or(false) { Some(true) } else { None },
     };
     save_game_patch_receipt(&window.app_handle(), &receipt);
 

@@ -68,6 +68,7 @@ export interface OwnedGameItem {
   patch_download_url?: string;
   patch_exe_only?: boolean;
   patch_exe_filename?: string;
+  patch_use_url_shortcut?: boolean;
   patch_shortcut_name?: string;
   patch_icon_filename?: string;
   patch_launch_options_enabled?: boolean;
@@ -1392,7 +1393,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             profileSyncKey: game.profile_sync_key ?? '',
             iconFilename: game.patch_icon_filename || null,
             isolateFolder: game.patch_isolate_folder ?? false,
-            isolatedFolderName: game.patch_isolated_folder_name || null
+            isolatedFolderName: game.patch_isolated_folder_name || null,
+            useUrlShortcut: game.patch_use_url_shortcut ?? false
           });
 
           setShowProgressModal(false);
@@ -1465,7 +1467,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             profileSyncFile: game.profile_sync_file ?? '',
             profileSyncKey: game.profile_sync_key ?? '',
             isolateFolder: game.patch_isolate_folder ?? false,
-            isolatedFolderName: game.patch_isolated_folder_name || null
+            isolatedFolderName: game.patch_isolated_folder_name || null,
+            useUrlShortcut: game.patch_use_url_shortcut ?? false
           });
 
           setShowProgressModal(false);
@@ -2078,7 +2081,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         exeFilename: exeFilename,
         title: cleanTitle,
         gameFolder: targetFolder,
-        iconFilename: game.patch_icon_filename || null
+        iconFilename: game.patch_icon_filename || null,
+        useUrlShortcut: game.patch_use_url_shortcut ?? false
       });
 
       if (success) {
