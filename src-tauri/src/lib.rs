@@ -4332,12 +4332,26 @@ async fn fix_game_error54(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Override the identity inherited from a game shortcut before any HWND exists.
+    #[cfg(target_os = "windows")]
+    {
+        #[link(name = "shell32")]
+        extern "system" {
+            fn SetCurrentProcessExplicitAppUserModelID(app_id: *const u16) -> i32;
+        }
+        let app_id: Vec<u16> = "com.digibyte.digimanager\0".encode_utf16().collect();
+        let result = unsafe { SetCurrentProcessExplicitAppUserModelID(app_id.as_ptr()) };
+        if result < 0 {
+            eprintln!("Failed to set DigiManager taskbar identity: {result:#x}");
+        }
+    }
+
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             if let Some(game_id) = parse_launch_game_id(&args) {
                 // If requested to launch a game, run it silently in background without unhiding/focusing DigiManager
                 let _ = launch_game_dynamic(app, &game_id);
-            } else {
+            } else if !args.iter().any(|arg| arg == "--minimized" || arg == "--silent") {
                 // Only restore and bring window to front when user intentionally opened DigiManager itself
                 if let Some(window) = app.get_webview_window("main") {
                     let _ = window.show();
@@ -4349,6 +4363,13 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .manage(ActiveProcessState { child: Mutex::new(None) })
         .setup(|app| {
+            // The main window starts hidden; give it the Manager icon before showing it.
+            if let Some(window) = app.get_webview_window("main") {
+                if let Some(icon) = app.default_window_icon() {
+                    window.set_icon(icon.clone())?;
+                }
+            }
+
             // 0. Clean up any lingering .old or .new executable files in the current folder
             if let Ok(current_exe) = std::env::current_exe() {
                 if let Some(exe_dir) = current_exe.parent() {
@@ -4430,10 +4451,10 @@ pub fn run() {
                 startup_failsafe_revert_active_patches(&app_handle_failsafe);
             });
 
-            // 3. Check if launched with --minimized / --silent OR specifically launched to run a game
-            if is_game_launch.is_some() || args.iter().any(|arg| arg == "--minimized" || arg == "--silent") {
+            // Stay hidden for game launches and background startup; show only normal launches.
+            if is_game_launch.is_none() && !args.iter().any(|arg| arg == "--minimized" || arg == "--silent") {
                 if let Some(window) = app.get_webview_window("main") {
-                    let _ = window.hide();
+                    window.show()?;
                 }
             }
 

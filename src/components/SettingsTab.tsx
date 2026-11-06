@@ -486,9 +486,6 @@ export const SettingsTab: React.FC = () => {
           <div className="space-y-1 max-w-[560px]">
             <div className="flex items-center gap-2">
               <p className="text-sm font-bold text-zinc-200">ล้างข้อมูลแคชระบบ & Steam</p>
-              <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-400 border border-amber-500/20">
-                รวม appinfo.vdf
-              </span>
             </div>
             <p className="text-xs text-zinc-450 leading-relaxed">
               ล้างแคชรายการเกม และลบไฟล์แคช Steam (appinfo.vdf, packageinfo.vdf, downloading) เพื่อแก้ปัญหาดาวน์โหลด 0 B หรือข้อมูลค้าง
