@@ -1,6 +1,128 @@
 // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
 
-mod desktop_shortcut;
+// Keep shortcut creation inline so source uploads cannot omit a required module file.
+mod desktop_shortcut {
+    #[cfg(target_os = "windows")]
+    pub fn create(
+        title: &str,
+        target: &str,
+        arguments: &str,
+        working_dir: &str,
+        icon: &str,
+    ) -> Result<(), String> {
+        // COM apartment state belongs to the calling thread. Use a dedicated STA
+        // rather than depending on the apartment used by Tauri's command worker.
+        let values = (
+            title.to_owned(), target.to_owned(), arguments.to_owned(),
+            working_dir.to_owned(), icon.to_owned(),
+        );
+        std::thread::spawn(move || {
+            use std::os::windows::ffi::OsStrExt;
+            use std::path::{Path, PathBuf};
+            use windows::core::{Interface, PCWSTR};
+            use windows::Win32::System::Com::{
+                CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize,
+                IPersistFile, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
+            };
+            use windows::Win32::UI::Shell::{
+                SHGetKnownFolderPath, FOLDERID_Desktop, IShellLinkW,
+                KF_FLAG_DEFAULT, ShellLink,
+            };
+
+            fn shell_path(value: &str) -> PathBuf {
+                if let Some(rest) = value.strip_prefix(r"\\?\UNC\") {
+                    PathBuf::from(format!(r"\\{}", rest))
+                } else {
+                    PathBuf::from(value.strip_prefix(r"\\?\").unwrap_or(value))
+                }
+            }
+            fn wide(value: &std::ffi::OsStr) -> Result<Vec<u16>, String> {
+                let mut result: Vec<u16> = value.encode_wide().collect();
+                if result.contains(&0) {
+                    return Err("พาธหรือข้อความ Shortcut มีอักขระ NUL".to_string());
+                }
+                result.push(0);
+                Ok(result)
+            }
+            struct ComApartment;
+            impl Drop for ComApartment {
+                fn drop(&mut self) {
+                    unsafe { CoUninitialize(); }
+                }
+            }
+
+            let (title, target, arguments, working_dir, icon) = values;
+            if title.trim().is_empty()
+                || title.chars().any(|c| c.is_control() || "<>:\"/\\|?*".contains(c))
+                || title.ends_with('.') || title.ends_with(' ')
+            {
+                return Err(format!("ชื่อ Shortcut ไม่ถูกต้อง: {}", title));
+            }
+            let target = shell_path(&target);
+            if !target.is_file() {
+                return Err(format!("ไม่พบไฟล์ปลายทาง Shortcut: {}", target.display()));
+            }
+            let working_dir = if working_dir.is_empty() {
+                target.parent().unwrap_or(Path::new("")).to_path_buf()
+            } else {
+                shell_path(&working_dir)
+            };
+            if !working_dir.is_dir() {
+                return Err(format!("ไม่พบโฟลเดอร์ทำงาน Shortcut: {}", working_dir.display()));
+            }
+
+            unsafe {
+                CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()
+                    .map_err(|e| format!("เริ่มระบบสร้าง Shortcut ไม่สำเร็จ: {}", e))?;
+                let _apartment = ComApartment;
+                let desktop_ptr = SHGetKnownFolderPath(&FOLDERID_Desktop, KF_FLAG_DEFAULT, None)
+                    .map_err(|e| format!("อ่านตำแหน่ง Desktop จาก Windows ไม่สำเร็จ: {}", e))?;
+                // Preserve UTF-16 paths, including localized OneDrive Desktop names.
+                let desktop = {
+                    use std::os::windows::ffi::OsStringExt;
+                    PathBuf::from(std::ffi::OsString::from_wide(desktop_ptr.as_wide()))
+                };
+                CoTaskMemFree(Some(desktop_ptr.0 as *const std::ffi::c_void));
+                if desktop.as_os_str().is_empty() || !desktop.is_absolute() {
+                    return Err("Windows ส่งตำแหน่ง Desktop ที่ไม่ถูกต้องกลับมา".to_string());
+                }
+                std::fs::create_dir_all(&desktop)
+                    .map_err(|e| format!("เตรียมโฟลเดอร์ Desktop ไม่สำเร็จ ({}): {}", desktop.display(), e))?;
+                let destination = desktop.join(format!("{}.lnk", title));
+                let target_w = wide(target.as_os_str())?;
+                let arguments_w = wide(std::ffi::OsStr::new(&arguments))?;
+                let working_w = wide(working_dir.as_os_str())?;
+                let destination_w = wide(destination.as_os_str())?;
+                let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)
+                    .map_err(|e| format!("สร้าง Windows Shell Link ไม่สำเร็จ: {}", e))?;
+                link.SetPath(PCWSTR(target_w.as_ptr()))
+                    .map_err(|e| format!("ตั้งพาธ Shortcut ไม่สำเร็จ ({}): {}", target.display(), e))?;
+                link.SetArguments(PCWSTR(arguments_w.as_ptr()))
+                    .map_err(|e| format!("ตั้งอาร์กิวเมนต์ Shortcut ไม่สำเร็จ: {}", e))?;
+                link.SetWorkingDirectory(PCWSTR(working_w.as_ptr()))
+                    .map_err(|e| format!("ตั้งโฟลเดอร์ทำงาน Shortcut ไม่สำเร็จ: {}", e))?;
+                let icon_path = if icon.is_empty() { target.clone() } else { shell_path(&icon) };
+                if icon_path.is_file() {
+                    let icon_w = wide(icon_path.as_os_str())?;
+                    link.SetIconLocation(PCWSTR(icon_w.as_ptr()), 0)
+                        .map_err(|e| format!("ตั้งไอคอน Shortcut ไม่สำเร็จ: {}", e))?;
+                }
+                let persist: IPersistFile = link.cast()
+                    .map_err(|e| format!("เตรียมบันทึก Shortcut ไม่สำเร็จ: {}", e))?;
+                persist.Save(PCWSTR(destination_w.as_ptr()), true)
+                    .map_err(|e| format!("บันทึก Shortcut ไม่สำเร็จ ({}): {}", destination.display(), e))?;
+            }
+            Ok(())
+        }).join().map_err(|_| "เธรดสร้าง Shortcut หยุดทำงานผิดปกติ".to_string())?
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    pub fn create(
+        _title: &str, _target: &str, _arguments: &str, _working_dir: &str, _icon: &str,
+    ) -> Result<(), String> {
+        Err("การสร้าง Shortcut นี้รองรับเฉพาะ Windows".to_string())
+    }
+}
 
 use std::sync::Mutex;
 use std::io::Read;
