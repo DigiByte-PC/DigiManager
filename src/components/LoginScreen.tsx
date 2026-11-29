@@ -29,6 +29,8 @@ export const LoginScreen: React.FC = () => {
     setUser,
     setOwnedGames,
     setLuaExistsMap,
+    authNotice,
+    setAuthNotice,
     showAlert,
     showToast
   } = useAppContext();
@@ -458,6 +460,10 @@ export const LoginScreen: React.FC = () => {
       const data = await response.json();
 
       if (data.success && data.user) {
+        if (data.token) {
+          localStorage.setItem('digibyte_api_token', data.token);
+        }
+        setAuthNotice(null);
         setUser(data.user);
         localStorage.setItem('user', JSON.stringify(data.user));
 
@@ -586,6 +592,10 @@ export const LoginScreen: React.FC = () => {
         }
 
         if (data.user) {
+          if (data.token) {
+            localStorage.setItem('digibyte_api_token', data.token);
+          }
+          setAuthNotice(null);
           setUser(data.user);
           localStorage.setItem('user', JSON.stringify(data.user));
           setLoginUsername('');
@@ -1195,6 +1205,13 @@ export const LoginScreen: React.FC = () => {
                   <h2 className="text-xl font-semibold tracking-tight text-white text-center">เข้าสู่ระบบ</h2>
                   <p className="text-zinc-500 text-xs text-center mt-1">ใช้บัญชีเข้าสู่ระบบเดียวกันกับหน้าร้านค้าเว็บ</p>
                 </div>
+
+                {activeTab === 'login' && authNotice && (
+                  <div className="p-3 bg-amber-500/15 border border-amber-500/25 rounded-xl text-amber-300 text-xs font-medium leading-relaxed animate-fade-slide-up flex items-start gap-2">
+                    <Info className="w-4 h-4 flex-shrink-0 mt-0.5 text-amber-400" />
+                    <span>{authNotice}</span>
+                  </div>
+                )}
 
                 {activeTab === 'login' && errorMsg && (
                   <div className="p-3 bg-rose-500/15 border border-rose-500/25 rounded-xl text-rose-400 text-xs font-medium leading-relaxed animate-fade-slide-up flex items-start gap-2">

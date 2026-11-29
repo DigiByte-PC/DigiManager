@@ -94,7 +94,7 @@ export const GameContextMenu: React.FC = () => {
 
         {/* Revoke / Remove Lua */}
         <Tooltip
-          content="ยังไม่ได้รีดีมหรือไม่มีไฟล์สิทธิ์ในเครื่อง"
+          content="ยังไม่ได้เปิดใช้งานหรือไม่มีไฟล์สิทธิ์ในเครื่อง"
           disabled={hasLua}
           side="left"
           containerClassName="w-full"

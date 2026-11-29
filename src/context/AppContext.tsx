@@ -290,6 +290,9 @@ interface AppContextType {
   showConfirm: (title: string, message: string, confirmLabel?: string, cancelLabel?: string, gameId?: string, imageUrl?: string) => Promise<boolean>;
   showPatchChoice: (title: string, message: string, gameId?: string, imageUrl?: string) => Promise<'confirm' | 'secondary' | 'cancel'>;
   showPatchNotes: (version: string, changelog: string, onUpdate?: () => void) => void;
+  authNotice: string | null;
+  setAuthNotice: React.Dispatch<React.SetStateAction<string | null>>;
+  handleSessionExpired: (notice?: string) => void;
   handleLogout: () => void;
   syncProfile: (username: string) => Promise<any>;
   fetchOwnedGames: (username: string, silent?: boolean) => Promise<void>;
@@ -456,6 +459,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     message: '',
     type: 'alert'
   });
+  const [authNotice, setAuthNotice] = useState<string | null>(null);
+  const isHandlingSessionExpiredRef = useRef(false);
 
   const [launchOptionModal, setLaunchOptionModal] = useState<LaunchOptionModalState | null>(null);
 
@@ -905,8 +910,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
   };
 
+  const getAuthHeaders = (extra: Record<string, string> = {}): Record<string, string> => {
+    const token = localStorage.getItem('digibyte_api_token');
+    const headers: Record<string, string> = {
+      'ngrok-skip-browser-warning': 'true',
+      ...extra
+    };
+    if (token) {
+      headers['Authorization'] = `Bearer ${token}`;
+    }
+    return headers;
+  };
+
+  const SESSION_EXPIRED_NOTICE =
+    'อัพเดทนี้มีการเปลี่ยนแปลงเกี่ยวกับระบบหลังบ้านฝั่งผู้ใช้ กรุณาล็อกอินใหม่เพื่อเข้าใช้งาน หากลืมรหัสให้กดลืมรหัสและทำตามขั้นตอนได้เลย หรือแจ้งแอดมินเพื่อช่วยเหลือนะครับ';
+
   const handleLogout = () => {
     localStorage.removeItem('user');
+    localStorage.removeItem('digibyte_api_token');
     setUser(null);
     setActiveTab('login');
     setErrorMsg(null);
@@ -915,13 +936,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     hasInitializedRef.current = false;
   };
 
+  const handleSessionExpired = (notice?: string) => {
+    if (isHandlingSessionExpiredRef.current) return;
+    isHandlingSessionExpiredRef.current = true;
+    const msg = notice || SESSION_EXPIRED_NOTICE;
+    handleLogout();
+    setAuthNotice(msg);
+    showAlert('กรุณาเข้าสู่ระบบใหม่', msg).finally(() => {
+      isHandlingSessionExpiredRef.current = false;
+    });
+  };
+
   const syncProfile = async (username: string) => {
     setIsSyncing(true);
     try {
       const response = await fetch(`${getApiBaseUrl()}/get_profile.php?username=${encodeURIComponent(username)}`, {
-        headers: { 'ngrok-skip-browser-warning': 'true' },
+        headers: getAuthHeaders(),
         signal: AbortSignal.timeout(4000)
       });
+      if (response.status === 401) {
+        handleSessionExpired();
+        return null;
+      }
       const data = await response.json();
       if (data.success && data.user) {
         setIsStoreConnected(true);
@@ -1083,7 +1119,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const fetchOwnedGames = async (username: string, silent = false) => {
     if (!silent) setIsLoadingGames(true);
     try {
-      const response = await fetch(`${getApiBaseUrl()}/user-library.php?username=${encodeURIComponent(username)}`);
+      const response = await fetch(`${getApiBaseUrl()}/user-library.php?username=${encodeURIComponent(username)}`, {
+        headers: getAuthHeaders()
+      });
+      if (response.status === 401) {
+        handleSessionExpired();
+        return;
+      }
       const data = await response.json();
       if (data.success) {
         const targetFileIds = Array.from(new Set(data.games.map((g: any) => g.steam_parent_id || g.game_id)));
@@ -1138,7 +1180,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (!systemStatus || !systemStatus.is_installed) {
       const goToSystem = await showConfirm(
         'ยังไม่ได้ติดตั้งระบบ',
-        'คุณยังไม่ได้ติดตั้งระบบของ DigiManager\nกรุณาไปติดตั้งระบบก่อนเริ่มทำการรีดีมเกมลง Steam',
+        'คุณยังไม่ได้ติดตั้งระบบของ DigiManager\nกรุณาไปติดตั้งระบบก่อนเริ่มทำการเปิดใช้งานเกมลง Steam',
         'ไปติดตั้งระบบ',
         'ยกเลิก',
         game.game_id,
@@ -1160,7 +1202,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (hasSystemUpdate) {
       const goToSystem = await showConfirm(
         'ระบบต้องการการอัปเดต',
-        `ระบบของ DigiManager มีเวอร์ชันใหม่ (v${systemPatchConfig?.patch_version})\nกรุณาไปอัปเดตระบบก่อนเริ่มทำการรีดีมเกมลง Steam`,
+        `ระบบของ DigiManager มีเวอร์ชันใหม่ (v${systemPatchConfig?.patch_version})\nกรุณาไปอัปเดตระบบก่อนเริ่มทำการเปิดใช้งานเกมลง Steam`,
         'ไปอัปเดตระบบ',
         'ยกเลิก',
         game.game_id,
@@ -1179,7 +1221,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (!activeSteamUser || activeSteamUser === 'Unknown') {
         setIsLoadingGames(false);
         setRedeemingOrderId(null);
-        await showAlert('ระบบความต้องการ', 'กรุณาเข้าสู่ระบบ Steam บนเครื่องนี้ก่อนทำการรีดีม');
+        await showAlert('ระบบความต้องการ', 'กรุณาเข้าสู่ระบบ Steam บนเครื่องนี้ก่อนทำการเปิดใช้งาน');
         return;
       }
       // Check if another order of the same game was already redeemed by this Steam user
@@ -1193,21 +1235,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (alreadyRedeemedOnThisSteamAccount) {
         setIsLoadingGames(false);
         setRedeemingOrderId(null);
-        await showAlert('บัญชีถูกเปิดใช้งานแล้ว', `บัญชี Steam ปัจจุบัน [${activeSteamUser}] ได้เปิดใช้งานเกม [${game.title}] ไปแล้วในออเดอร์อื่น ไม่สามารถนำคีย์อื่นมารีดีมซ้ำซ้อนในบัญชีเดียวกันได้`, game.game_id);
+        await showAlert('บัญชีถูกเปิดใช้งานแล้ว', `บัญชี Steam ปัจจุบัน [${activeSteamUser}] ได้เปิดใช้งานเกม [${game.title}] ไปแล้วในออเดอร์อื่น ไม่สามารถนำคีย์อื่นมาเปิดใช้งานซ้ำซ้อนในบัญชีเดียวกันได้`, game.game_id);
         return;
       }
       if (game.redeemed_by) {
         if (game.redeemed_by.toLowerCase() !== activeSteamUser.toLowerCase()) {
           setIsLoadingGames(false);
           setRedeemingOrderId(null);
-          await showAlert('บัญชีไม่ถูกต้อง', `คีย์นี้ถูกเปิดใช้งานโดยบัญชี Steam [${maskId(game.redeemed_by)}] ไปแล้ว ไม่สามารถนำมารีดีมซ้ำกับบัญชีปัจจุบัน [${activeSteamUser}] ได้`, game.game_id);
+          await showAlert('บัญชีไม่ถูกต้อง', `คีย์นี้ถูกเปิดใช้งานโดยบัญชี Steam [${maskId(game.redeemed_by)}] ไปแล้ว ไม่สามารถนำมาเปิดใช้งานซ้ำกับบัญชีปัจจุบัน [${activeSteamUser}] ได้`, game.game_id);
           return;
         }
         setIsLoadingGames(false);
         setRedeemingOrderId(null);
         const confirm = await showConfirm(
           'คีย์นี้ถูกเปิดใช้งานแล้ว',
-          `คุณเคยรีดีมเกม [${game.title}] ด้วยบัญชีนี้แล้ว\n\nต้องการทำรายการต่อเลยหรือไม่?`,
+          `คุณเคยเปิดใช้งานเกม [${game.title}] ด้วยบัญชีนี้แล้ว\n\nต้องการทำรายการต่อเลยหรือไม่?`,
           undefined,
           undefined,
           game.game_id,
@@ -1218,8 +1260,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setIsLoadingGames(false);
         setRedeemingOrderId(null);
         const confirm = await showConfirm(
-          'ยืนยันการรีดีม',
-          `คุณต้องการรีดีมเกม [${game.title}] (${formatEditionName(game.edition)}) หรือไม่?\nการดำเนินการนี้จะผูกคีย์ออเดอร์นี้กับบัญชี [${activeSteamUser}] บน Steam ของคุณ\nและไม่สามารถเปลี่ยนได้ในภายหลัง\n\nต้องการดำเนินการเลยหรือไม่?`,
+          'ยืนยันการเปิดใช้งาน',
+          `คุณต้องการเปิดใช้งานเกม [${game.title}] (${formatEditionName(game.edition)}) หรือไม่?\nการดำเนินการนี้จะผูกคีย์ออเดอร์นี้กับบัญชี [${activeSteamUser}] บน Steam ของคุณ\nและไม่สามารถเปลี่ยนได้ในภายหลัง\n\nต้องการดำเนินการเลยหรือไม่?`,
           undefined,
           undefined,
           game.game_id,
@@ -1230,7 +1272,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       setRedeemingOrderId(game.order_id);
       setIsLoadingGames(true);
-      const response = await fetch(`${getApiBaseUrl()}/redeem.php?action=redeem&key=${encodeURIComponent(game.order_id)}&steamid=${encodeURIComponent(activeSteamUser)}&username=${encodeURIComponent(user?.username || '')}`);
+      const response = await fetch(`${getApiBaseUrl()}/redeem.php?action=redeem&key=${encodeURIComponent(game.order_id)}&steamid=${encodeURIComponent(activeSteamUser)}&username=${encodeURIComponent(user?.username || '')}`, {
+        headers: getAuthHeaders()
+      });
       const data = await response.json();
 
       if (data.success) {
@@ -1289,14 +1333,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
           if (manifestSyncOk) {
             await showAlert(
-              `รีดีม ${game.title} สำเร็จ!`,
+              `เปิดใช้งาน ${game.title} สำเร็จ!`,
               'คุณสามารถดาวน์โหลดเกมผ่าน Steam ได้ทันที แต่หากพบปัญหา ให้รีสตาร์ท Steam แล้วลองใหม่อีกครั้ง',
               game.game_id,
               game.hero_image
             );
           } else {
             await showAlert(
-              `รีดีม ${game.title} สำเร็จ (แต่ดาวน์โหลด Manifest ล้มเหลว)`,
+              `เปิดใช้งาน ${game.title} สำเร็จ (แต่ดาวน์โหลด Manifest ล้มเหลว)`,
               'เขียนไฟล์สิทธิ์เกมสำเร็จแล้ว แต่การดาวน์โหลดไฟล์ Depot Manifest ไม่สำเร็จ กรุณาคลิกขวาที่การ์ดเกมแล้วเลือก "ล้างแคชและรีเซ็ตเกม" เพื่อลองใหม่อีกครั้ง',
               game.game_id,
               game.hero_image
@@ -1636,7 +1680,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     setIsRedeeming(true);
     try {
-      const checkRes = await fetch(`${getApiBaseUrl()}/redeem.php?action=check&key=${encodeURIComponent(cleanKey)}&username=${encodeURIComponent(user?.username || '')}`);
+      const checkRes = await fetch(`${getApiBaseUrl()}/redeem.php?action=check&key=${encodeURIComponent(cleanKey)}&username=${encodeURIComponent(user?.username || '')}`, {
+        headers: getAuthHeaders()
+      });
       if (!checkRes.ok) {
         throw new Error('ไม่พบข้อมูลคีย์ในระบบ');
       }
@@ -1690,7 +1736,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     setIsRedeeming(true);
     try {
-      const claimRes = await fetch(`${getApiBaseUrl()}/redeem.php?action=claim&key=${encodeURIComponent(cleanKey)}&username=${encodeURIComponent(user?.username || '')}`);
+      const claimRes = await fetch(`${getApiBaseUrl()}/redeem.php?action=claim&key=${encodeURIComponent(cleanKey)}&username=${encodeURIComponent(user?.username || '')}`, {
+        headers: getAuthHeaders()
+      });
       const claimData = await claimRes.json();
 
       if (claimData.success) {
@@ -1709,8 +1757,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
 
         const message = claimData.already_owned
-          ? `เกม [${gameName}] มีอยู่ในบัญชี DigiByte ของคุณเรียบร้อยแล้ว\nคุณสามารถไปรีดีมผ่านหน้า คลังเกม ด้วยตัวเองเพื่อเริ่มติดตั้งเกมบน Steam ของคุณ`
-          : `เพิ่มเกม [${gameName}] เข้าบัญชี DigiByte ของคุณเรียบร้อยแล้ว!\nคุณจะต้องไปรีดีมผ่านหน้า คลังเกม ด้วยตัวเองเพื่อเริ่มติดตั้งเกมบน Steam ของคุณ`;
+          ? `เกม [${gameName}] มีอยู่ในบัญชี DigiByte ของคุณเรียบร้อยแล้ว\nคุณสามารถไปเปิดใช้งานผ่านหน้า คลังเกม ด้วยตัวเองเพื่อเริ่มติดตั้งเกมบน Steam ของคุณ`
+          : `เพิ่มเกม [${gameName}] เข้าบัญชี DigiByte ของคุณเรียบร้อยแล้ว!\nคุณจะต้องไปเปิดใช้งานผ่านหน้า คลังเกม ด้วยตัวเองเพื่อเริ่มติดตั้งเกมบน Steam ของคุณ`;
 
         const goToLibrary = await showConfirm(
           'รีดีมสำเร็จ',
@@ -1751,7 +1799,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (!activeSteamUser || activeSteamUser === 'Unknown') return;
 
       const usernameParam = user?.username ? `&username=${encodeURIComponent(user.username)}` : '';
-      const response = await fetch(`${getApiBaseUrl()}/redeem.php?action=check_revoked&steamid=${encodeURIComponent(activeSteamUser)}${usernameParam}`);
+      const response = await fetch(`${getApiBaseUrl()}/redeem.php?action=check_revoked&steamid=${encodeURIComponent(activeSteamUser)}${usernameParam}`, {
+        headers: getAuthHeaders()
+      });
       const data = await response.json();
 
       if (data.success && data.revoked) {
@@ -1788,7 +1838,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
           // Acknowledge directly on the server database so it persists across all computers
           try {
-            await fetch(`${getApiBaseUrl()}/redeem.php?action=ack_revoked&steamid=${encodeURIComponent(activeSteamUser)}${usernameParam}`);
+            await fetch(`${getApiBaseUrl()}/redeem.php?action=ack_revoked&steamid=${encodeURIComponent(activeSteamUser)}${usernameParam}`, {
+              headers: getAuthHeaders()
+            });
           } catch (ackErr) {
             console.warn('Failed to sync revocation ack to server:', ackErr);
           }
@@ -1813,7 +1865,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return;
       }
 
-      const response = await fetch(`${getApiBaseUrl()}/redeem.php?action=get_lua&key=${encodeURIComponent(game.order_id)}&steamid=${encodeURIComponent(activeSteamUser)}&username=${encodeURIComponent(user?.username || '')}`);
+      const response = await fetch(`${getApiBaseUrl()}/redeem.php?action=get_lua&key=${encodeURIComponent(game.order_id)}&steamid=${encodeURIComponent(activeSteamUser)}&username=${encodeURIComponent(user?.username || '')}`, {
+        headers: getAuthHeaders()
+      });
       if (!response.ok) {
         throw new Error('Failed to fetch LUA from server');
       }
@@ -1908,7 +1962,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const handleRemoveFromSteam = async (game: OwnedGameItem) => {
     const confirm = await showConfirm(
       'ยืนยันการลบไฟล์สิทธิ์',
-      `คุณแน่ใจหรือไม่ที่ต้องการลบเกม [${game.title}] ออกจากหน้าคลัง Steam ของคุณ?\n\nการดำเนินการนี้ไม่ได้ทำให้คุณเสียสิทธิ์จากร้านค้าของเรา คุณสามารถกลับมารีดีมเกมด้วยบัญชีเดิมได้ทุกเมื่อที่ต้องการ`,
+      `คุณแน่ใจหรือไม่ที่ต้องการลบเกม [${game.title}] ออกจากหน้าคลัง Steam ของคุณ?\n\nการดำเนินการนี้ไม่ได้ทำให้คุณเสียสิทธิ์จากร้านค้าของเรา คุณสามารถกลับมาเปิดใช้งานเกมด้วยบัญชีเดิมได้ทุกเมื่อที่ต้องการ`,
       undefined,
       undefined,
       game.game_id,
@@ -1936,6 +1990,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const handleClearGameCache = async (game: OwnedGameItem) => {
+    const confirmed = await showConfirm(
+      'ยืนยันการล้างแคชและรีเซ็ตเกม',
+      `การกระทำนี้เหมาะสำหรับเมื่อคุณพบปัญหาระหว่างติดตั้งเกม [${game.title}] บน Steam และระบบจะรีสตาร์ท Steam ด้วยเพื่อให้การดาวน์โหลดใหม่สามารถทำได้ลื่นไหลมากขึ้น หากทำแล้วยังพบปัญหา กรุณาติดต่อแอดมินที่เพจ\n\nต้องการดำเนินการหรือไม่?`,
+      'ใช่',
+      'ไม่ใช่',
+      game.game_id,
+      game.hero_image
+    );
+
+    if (!confirmed) {
+      return;
+    }
+
     setRedeemingOrderId(game.order_id);
     setRedeemProgressMap(prev => ({ ...prev, [game.order_id]: 10 }));
     setIsLoadingGames(true);
@@ -1945,7 +2012,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       let hasManifestsOnServer = false;
       try {
         const manifestRes = await fetch(`${getApiBaseUrl()}/manifests.php?action=list&game_id=${encodeURIComponent(game.game_id)}`, {
-          headers: { 'ngrok-skip-browser-warning': 'true' }
+          headers: getAuthHeaders()
         });
         if (manifestRes.ok) {
           const manifestData = await manifestRes.json();
@@ -1968,16 +2035,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       await invoke('clear_game_cache', {
         gameId: game.steam_parent_id || game.game_id,
-        extraDepotIds
+        extraDepotIds,
+        clearAppinfo: true
       });
 
       // If game uses manifests, immediately re-extract them so depotcache is not left empty
       let manifestSyncSucceeded = true;
       if (game.has_manifests || hasManifestsOnServer) {
-        setRedeemProgressMap(prev => ({ ...prev, [game.order_id]: 40 }));
+        setRedeemProgressMap(prev => ({ ...prev, [game.order_id]: 45 }));
         try {
           const syncRes = await handleSyncManifests(game, true, (pct) => {
-            const mappedPct = Math.round(40 + (pct / 100) * 40);
+            const mappedPct = Math.round(45 + (pct / 100) * 35);
             setRedeemProgressMap(prev => ({ ...prev, [game.order_id]: mappedPct }));
           });
           if (!syncRes.success || syncRes.count === 0) {
@@ -1997,7 +2065,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const activeSteamUser = await invoke<string>('get_steam_user');
         const luaRes = await fetch(
           `${getApiBaseUrl()}/redeem.php?action=get_lua&key=${encodeURIComponent(game.order_id)}&steamid=${encodeURIComponent(activeSteamUser || '')}&username=${encodeURIComponent(user?.username || '')}`,
-          { headers: { 'ngrok-skip-browser-warning': 'true' } }
+          { headers: getAuthHeaders() }
         );
         if (luaRes.ok) {
           const serverLua = await luaRes.text();
@@ -2018,6 +2086,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         console.warn('Auto re-sync lua script after clear cache error:', luaErr);
       }
 
+      // Automatically restart Steam since the user agreed to restart Steam upfront
+      setRedeemProgressMap(prev => ({ ...prev, [game.order_id]: 95 }));
+      try {
+        await invoke('restart_steam');
+      } catch (steamErr) {
+        console.error('Failed to restart steam:', steamErr);
+      }
+
       setRedeemProgressMap(prev => ({ ...prev, [game.order_id]: 100 }));
       await new Promise(r => setTimeout(r, 350));
       setRedeemProgressMap(prev => { const n = { ...prev }; delete n[game.order_id]; return n; });
@@ -2034,25 +2110,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return;
       }
 
-      const statusMsg = `ดำเนินการลบแคชและรีเซ็ทรีดีมเกม [${game.title}] เสร็จสิ้น\nคุณสามารถกลับไปหน้า Steam เพื่อลองติดตั้งเกมใหม่ได้เลยทันที แต่หากยังพบปัญหา ให้ลองรีสตาร์ท Steam และติดตั้งใหม่อีกครั้ง`;
-
-      const wantRestart = await showConfirm(
+      const wantInstallNow = await showConfirm(
         'ดำเนินการเสร็จสิ้น',
-        statusMsg,
-        'รีสตาร์ทเลย',
-        'ไว้ทีหลัง',
+        `ระบบได้ล้างแคชและรีเซ็ตข้อมูลการดาวน์โหลดเกม [${game.title}] บน Steam เสร็จสิ้นแล้ว\n\nคุณสามารถกลับไปหน้าคลังบน Steam และกดติดตั้งเกมเพื่อทดสอบใหม่อีกครั้งได้เลย หรือคลิกที่ปุ่ม "ติดตั้งเลย" เพื่อเรียกใช้หน้าติดตั้งเกมบน Steam ทันที\n\nหากยังไม่สามารถดาวน์โหลดได้ กรุณาติดต่อแอดมินเพื่อให้ดำเนินการแก้ไข`,
+        'ติดตั้งเลย',
+        'ปิด',
         game.game_id,
         game.hero_image
       );
 
-      if (wantRestart) {
-        setIsLoadingGames(true);
+      if (wantInstallNow) {
         try {
-          await invoke('restart_steam');
-        } catch (steamErr) {
-          console.error('Failed to restart steam:', steamErr);
-        } finally {
-          setIsLoadingGames(false);
+          await invoke('open_steam_uri', { uri: `steam://install/${game.steam_parent_id || game.game_id}` });
+        } catch (uriErr) {
+          console.error('Failed to open steam install uri:', uriErr);
         }
       }
     } catch (err: any) {
@@ -2124,7 +2195,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       const listRes = await fetch(
         `${getApiBaseUrl()}/manifests.php?action=list&app_id=${encodeURIComponent(game.game_id)}&game_id=${encodeURIComponent(game.game_id)}`,
-        { headers: { 'ngrok-skip-browser-warning': 'true' } }
+        { headers: getAuthHeaders() }
       );
       const listData = await listRes.json();
 
@@ -2173,7 +2244,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           console.warn('download_and_extract_manifest_zip error, falling back to server zip fetch:', nativeErr);
           try {
             const dlRes = await fetch(serverFallbackUrl, {
-              headers: { 'ngrok-skip-browser-warning': 'true' }
+              headers: getAuthHeaders()
             });
 
             if (dlRes.ok) {
@@ -2198,7 +2269,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 try {
                   const mRes = await fetch(
                     `${getApiBaseUrl()}/manifests.php?action=download&app_id=${encodeURIComponent(game.game_id)}&game_id=${encodeURIComponent(game.game_id)}&filename=${encodeURIComponent(m.filename)}&file=${encodeURIComponent(m.filename)}`,
-                    { headers: { 'ngrok-skip-browser-warning': 'true' } }
+                    { headers: getAuthHeaders() }
                   );
                   if (mRes.ok) {
                     const mBuf = await mRes.arrayBuffer();
@@ -2227,7 +2298,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           try {
             const dlRes = await fetch(
               `${getApiBaseUrl()}/manifests.php?action=download&app_id=${encodeURIComponent(game.game_id)}&game_id=${encodeURIComponent(game.game_id)}&filename=${encodeURIComponent(m.filename)}&file=${encodeURIComponent(m.filename)}`,
-              { headers: { 'ngrok-skip-browser-warning': 'true' } }
+              { headers: getAuthHeaders() }
             );
             if (!dlRes.ok) {
               console.warn(`Failed to download manifest: ${m.filename}`);
@@ -2425,9 +2496,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
         const res = await fetch(`${getApiBaseUrl()}/update-specs.php`, {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json'
-          },
+          headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
           body: JSON.stringify({
             username: user.username,
             spec: specToSync
@@ -2689,6 +2758,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       showConfirm,
       showPatchChoice,
       showPatchNotes,
+      authNotice,
+      setAuthNotice,
+      handleSessionExpired,
       handleLogout,
       syncProfile,
       fetchOwnedGames,

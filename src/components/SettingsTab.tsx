@@ -7,8 +7,7 @@ import {
   ArrowUpCircle, 
   AlertCircle, 
   FileText,
-  Download,
-  X
+  Download
 } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
 import { useAppContext } from '../context/AppContext';
@@ -29,19 +28,17 @@ export const SettingsTab: React.FC = () => {
     setUpdateError,
     handleDownloadAppUpdate,
     checkAppUpdateGlobal,
-    isDevNoUpdate
+    isDevNoUpdate,
+    showConfirm,
+    showAlert
   } = useAppContext();
 
 
-  // Start with Windows setting (default to true for first-time users)
-  const [startOnBoot, setStartOnBoot] = useState<boolean>(true);
+  // Start with Windows setting (synced directly from Windows Registry)
+  const [startOnBoot, setStartOnBoot] = useState<boolean>(false);
   const [isCheckingUpdate, setIsCheckingUpdate] = useState(false);
   const [isClearingCache, setIsClearingCache] = useState(false);
   const [cacheCleared, setCacheCleared] = useState(false);
-  const [showClearCacheModal, setShowClearCacheModal] = useState<boolean>(false);
-  const [clearDigiCache, setClearDigiCache] = useState<boolean>(true);
-  const [clearSteamDeepCache, setClearSteamDeepCache] = useState<boolean>(true);
-  const [restartSteamAfterClear, setRestartSteamAfterClear] = useState<boolean>(true);
 
   // Dynamic pixel-perfect sync between progress bar and ambient background line
   const cardRef = useRef<HTMLDivElement>(null);
@@ -108,26 +105,10 @@ export const SettingsTab: React.FC = () => {
   }, [updateProgressPct, isUpdatingApp]);
 
   useEffect(() => {
-    // Check real Windows autostart registry status
+    // Check real Windows autostart registry status directly as single source of truth
     invoke<boolean>('get_autostart_status')
       .then((status) => {
-        const autostartConfigured = localStorage.getItem('digimanager_autostart_configured');
-        const isExplicitlyDisabled = localStorage.getItem('digimanager_autostart_disabled') === 'true';
-        if (!status && !isExplicitlyDisabled && autostartConfigured === null) {
-          // Fresh user: enable autostart by default in Windows Registry
-          invoke<boolean>('set_autostart_status', { enabled: true })
-            .then((ok) => {
-              if (ok) {
-                localStorage.setItem('digimanager_autostart_configured', 'true');
-                setStartOnBoot(true);
-              } else {
-                setStartOnBoot(false);
-              }
-            })
-            .catch(() => setStartOnBoot(false));
-        } else {
-          setStartOnBoot(status);
-        }
+        setStartOnBoot(Boolean(status));
       })
       .catch(() => setStartOnBoot(false));
 
@@ -155,7 +136,7 @@ export const SettingsTab: React.FC = () => {
           'success'
         );
       } else {
-        (window as any).showToast('ข้อผิดพลาด', 'ไม่สามารถแก้ไขค่า Registry การเริ่มโปรแกรมได้', 'error');
+        (window as any).showToast('ข้อผิดพลาด', 'ไม่สามารถตั้งค่าการเริ่มโปรแกรมพร้อมเปิดเครื่องได้', 'error');
       }
     } catch (err) {
       console.error('Failed to set autostart status:', err);
@@ -171,39 +152,37 @@ export const SettingsTab: React.FC = () => {
     }
   };
 
-  const handleConfirmClearCache = async () => {
-    if (!clearDigiCache && !clearSteamDeepCache) {
-      (window as any).showToast('แจ้งเตือน', 'กรุณาเลือกอย่างน้อยหนึ่งรายการที่ต้องการล้างแคช', 'info');
-      return;
-    }
+  const handleClearCacheClick = async () => {
+    const confirmed = await showConfirm(
+      'ยืนยันการล้างข้อมูลแคชระบบ',
+      'การกระทำนี้จะล้างแคชระบบ Steam และรีเฟรชข้อมูลแคชของโปรแกรม DigiManager ใหม่ทั้งหมด รวมถึงรีสตาร์ทโปรแกรม Steam อัตโนมัติ\n\nต้องการดำเนินการหรือไม่?',
+      'ดำเนินการ',
+      'ยกเลิก'
+    );
+
+    if (!confirmed) return;
 
     setIsClearingCache(true);
     try {
-      if (clearSteamDeepCache) {
-        await invoke('clear_steam_deep_cache', {
-          restartSteam: restartSteamAfterClear,
-        });
-      }
+      await invoke('clear_steam_deep_cache', {
+        restartSteam: true,
+      });
 
-      if (clearDigiCache && user) {
+      if (user) {
         localStorage.removeItem(`ownedGames_${user.username}`);
         localStorage.removeItem(`luaExistsMap_${user.username}`);
         await fetchOwnedGames(user.username, true);
       }
 
-      setShowClearCacheModal(false);
       setCacheCleared(true);
-      (window as any).showToast(
-        'ล้างแคชสำเร็จ',
-        clearSteamDeepCache
-          ? 'ลบ appinfo.vdf, แคช Steam และรีเฟรชระบบเรียบร้อยแล้ว'
-          : 'ล้างข้อมูลแคชชั่วคราวและซิงค์ใหม่เรียบร้อยแล้ว',
-        'success'
+      await showAlert(
+        'ดำเนินการเสร็จสิ้น',
+        'ระบบได้ล้างแคชระบบ Steam และรีเฟรชข้อมูลโปรแกรม DigiManager เรียบร้อยแล้ว'
       );
       setTimeout(() => setCacheCleared(false), 3500);
     } catch (err: any) {
       console.error('Failed to clear cache:', err);
-      (window as any).showToast('เกิดข้อผิดพลาดในการล้างแคช', String(err?.message || err), 'error');
+      await showAlert('ข้อผิดพลาด', `เกิดข้อผิดพลาดในการล้างแคช: ${err?.message || err}`);
     } finally {
       setIsClearingCache(false);
     }
@@ -488,12 +467,12 @@ export const SettingsTab: React.FC = () => {
               <p className="text-sm font-bold text-zinc-200">ล้างข้อมูลแคชระบบ & Steam</p>
             </div>
             <p className="text-xs text-zinc-450 leading-relaxed">
-              ล้างแคชรายการเกม และลบไฟล์แคช Steam (appinfo.vdf, packageinfo.vdf, downloading) เพื่อแก้ปัญหาดาวน์โหลด 0 B หรือข้อมูลค้าง
+              ล้างแคชรายการเกม และข้อมูลแคชของ Steam เพื่อแก้ปัญหาดาวน์โหลดไม่ขึ้น หรือข้อมูลระบบค้าง
             </p>
           </div>
           <button
             disabled={isClearingCache}
-            onClick={() => setShowClearCacheModal(true)}
+            onClick={handleClearCacheClick}
             className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1.5 flex-shrink-0 cursor-pointer ${
               cacheCleared
                 ? 'bg-emerald-500/20 text-emerald-400'
@@ -516,156 +495,6 @@ export const SettingsTab: React.FC = () => {
           </button>
         </div>
       </div>
-
-      {/* Clear Cache Confirmation Modal */}
-      {showClearCacheModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-fade-in font-sans">
-          <div className="bg-zinc-950 border border-zinc-800/90 rounded-2xl w-full max-w-lg overflow-hidden shadow-2xl animate-modal-in flex flex-col">
-            
-            {/* Header */}
-            <div className="flex items-center justify-between p-5 border-b border-zinc-850">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-rose-500/10 border border-rose-500/20 flex items-center justify-center text-rose-400 flex-shrink-0">
-                  <Trash2 className="w-5 h-5" />
-                </div>
-                <div>
-                  <h3 className="text-base font-bold text-zinc-100">ยืนยันการล้างข้อมูลแคช</h3>
-                  <p className="text-xs text-zinc-400 mt-0.5">
-                    เลือกรายการแคชที่ต้องการล้างเพื่อแก้ปัญหาหรือรีเฟรชระบบ
-                  </p>
-                </div>
-              </div>
-              <button
-                disabled={isClearingCache}
-                onClick={() => setShowClearCacheModal(false)}
-                className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900 transition-colors cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            {/* Content / Checklist */}
-            <div className="p-5 space-y-3.5">
-              
-              {/* Option 1: Steam Deep Cache */}
-              <label 
-                className={`flex items-start gap-3.5 p-3.5 rounded-xl border transition-all cursor-pointer select-none ${
-                  clearSteamDeepCache 
-                    ? 'bg-rose-500/5 border-rose-500/30' 
-                    : 'bg-zinc-900/40 border-zinc-850 hover:border-zinc-800'
-                }`}
-              >
-                <input
-                  type="checkbox"
-                  checked={clearSteamDeepCache}
-                  onChange={(e) => setClearSteamDeepCache(e.target.checked)}
-                  disabled={isClearingCache}
-                  className="mt-0.5 w-4 h-4 rounded border-zinc-700 text-rose-500 focus:ring-0 focus:ring-offset-0 bg-zinc-900 cursor-pointer accent-rose-500"
-                />
-                <div className="space-y-1 flex-1">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-bold text-zinc-200">
-                      ล้างแคช Steam เชิงลึก (ลบ appinfo.vdf)
-                    </span>
-                    <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-400 border border-amber-500/25">
-                      แก้บั๊กโหลด 0 B
-                    </span>
-                  </div>
-                  <p className="text-[11px] text-zinc-450 leading-relaxed">
-                    ปิด Steam อัตโนมัติ, ลบไฟล์ <span className="text-zinc-300 font-medium">appinfo.vdf</span> และ <span className="text-zinc-300 font-medium">packageinfo.vdf</span> ในโฟลเดอร์ appcache และล้างไฟล์ค้างในโฟลเดอร์ downloading
-                  </p>
-
-                  {/* Sub-option: Restart Steam */}
-                  {clearSteamDeepCache && (
-                    <div className="pt-2">
-                      <label 
-                        className="flex items-center gap-2 text-[11px] text-zinc-300 cursor-pointer hover:text-white"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        <input
-                          type="checkbox"
-                          checked={restartSteamAfterClear}
-                          onChange={(e) => setRestartSteamAfterClear(e.target.checked)}
-                          disabled={isClearingCache}
-                          className="w-3.5 h-3.5 rounded border-zinc-700 bg-zinc-900 cursor-pointer accent-rose-500"
-                        />
-                        <span>เปิดโปรแกรม Steam ใหม่อัตโนมัติหลังล้างเสร็จ</span>
-                      </label>
-                    </div>
-                  )}
-                </div>
-              </label>
-
-              {/* Option 2: DigiManager Cache */}
-              <label 
-                className={`flex items-start gap-3.5 p-3.5 rounded-xl border transition-all cursor-pointer select-none ${
-                  clearDigiCache 
-                    ? 'bg-zinc-900/80 border-zinc-750' 
-                    : 'bg-zinc-900/40 border-zinc-850 hover:border-zinc-800'
-                }`}
-              >
-                <input
-                  type="checkbox"
-                  checked={clearDigiCache}
-                  onChange={(e) => setClearDigiCache(e.target.checked)}
-                  disabled={isClearingCache}
-                  className="mt-0.5 w-4 h-4 rounded border-zinc-700 text-rose-500 focus:ring-0 focus:ring-offset-0 bg-zinc-900 cursor-pointer accent-rose-500"
-                />
-                <div className="space-y-1 flex-1">
-                  <div className="flex items-center gap-2">
-                    <span className="text-xs font-bold text-zinc-200">
-                      ล้างแคชโปรแกรม DigiManager
-                    </span>
-                  </div>
-                  <p className="text-[11px] text-zinc-450 leading-relaxed">
-                    ล้างแคชรายการเกมและข้อมูลในเครื่อง เพื่อบังคับโหลดซิงค์ข้อมูลใหม่ล่าสุดจากเซิร์ฟเวอร์
-                  </p>
-                </div>
-              </label>
-
-              {/* Notice */}
-              {clearSteamDeepCache && (
-                <div className="flex items-start gap-2.5 p-3 rounded-xl bg-amber-500/10 border border-amber-500/20 text-amber-300 text-[11px] leading-relaxed">
-                  <AlertCircle className="w-4 h-4 flex-shrink-0 mt-0.5 text-amber-400" />
-                  <span>
-                    โปรแกรมจะทำการปิด Steam ชั่วคราวเพื่อปลดล็อกไฟล์ระบบ จากนั้นจะเริ่มสร้างแคชใหม่ที่สะอาดในครั้งถัดไปที่เปิด Steam
-                  </span>
-                </div>
-              )}
-
-            </div>
-
-            {/* Footer */}
-            <div className="flex items-center justify-end gap-2.5 p-5 border-t border-zinc-850 bg-zinc-900/30">
-              <button
-                disabled={isClearingCache}
-                onClick={() => setShowClearCacheModal(false)}
-                className="px-4 py-2 rounded-xl text-xs font-semibold text-zinc-400 hover:text-zinc-200 hover:bg-zinc-850 transition-colors cursor-pointer"
-              >
-                ยกเลิก
-              </button>
-              <button
-                disabled={isClearingCache || (!clearDigiCache && !clearSteamDeepCache)}
-                onClick={handleConfirmClearCache}
-                className="px-5 py-2 rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white transition-all flex items-center gap-2 shadow-lg shadow-rose-950/40 cursor-pointer"
-              >
-                {isClearingCache ? (
-                  <>
-                    <LoadingSpinner className="w-3.5 h-3.5" />
-                    <span>กำลังดำเนินการ...</span>
-                  </>
-                ) : (
-                  <>
-                    <Trash2 className="w-3.5 h-3.5" />
-                    <span>ดำเนินการล้างแคช</span>
-                  </>
-                )}
-              </button>
-            </div>
-
-          </div>
-        </div>
-      )}
 
       {/* 4. Minimal About & Footer */}
       <div className="pt-6 pb-2 border-t border-zinc-800/85 flex items-center justify-between text-xs text-zinc-500">

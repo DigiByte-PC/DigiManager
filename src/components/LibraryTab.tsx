@@ -228,8 +228,8 @@ export const LibraryTab: React.FC = () => {
             >
               <span>
                 {filterType === 'all' && 'ทั้งหมด'}
-                {filterType === 'redeemed' && 'รีดีมแล้ว'}
-                {filterType === 'unredeemed' && 'ยังไม่รีดีม'}
+                {filterType === 'redeemed' && 'เปิดใช้งานแล้ว'}
+                {filterType === 'unredeemed' && 'ยังไม่เปิดใช้งาน'}
               </span>
               <svg xmlns="http://www.w3.org/2000/svg" className="w-3.5 h-3.5 opacity-60" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><polyline points="6 9 12 15 18 9"></polyline></svg>
             </button>
@@ -349,14 +349,14 @@ export const LibraryTab: React.FC = () => {
             onClick={() => { setFilterType('redeemed'); setDropdownOpen(false); }}
             className={`w-full text-left px-3 py-2 rounded-lg text-xs transition-colors font-medium flex items-center justify-between ${filterType === 'redeemed' ? 'bg-zinc-900 text-white font-semibold' : 'text-zinc-400 hover:bg-zinc-900/60 hover:text-zinc-200'}`}
           >
-            <span>รีดีมแล้ว</span>
+            <span>เปิดใช้งานแล้ว</span>
             {filterType === 'redeemed' && <span className="w-1.5 h-1.5 rounded-full bg-white"></span>}
           </button>
           <button
             onClick={() => { setFilterType('unredeemed'); setDropdownOpen(false); }}
             className={`w-full text-left px-3 py-2 rounded-lg text-xs transition-colors font-medium flex items-center justify-between ${filterType === 'unredeemed' ? 'bg-zinc-900 text-white font-semibold' : 'text-zinc-400 hover:bg-zinc-900/60 hover:text-zinc-200'}`}
           >
-            <span>ยังไม่รีดีม</span>
+            <span>ยังไม่เปิดใช้งาน</span>
             {filterType === 'unredeemed' && <span className="w-1.5 h-1.5 rounded-full bg-white"></span>}
           </button>
         </div>,

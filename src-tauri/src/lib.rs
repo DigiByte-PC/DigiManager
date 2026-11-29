@@ -426,17 +426,198 @@ fn get_steam_path() -> String {
     "Not Found".to_string()
 }
 
+#[cfg(target_os = "windows")]
+fn normalize_windows_exe_path(p: &std::path::Path) -> std::path::PathBuf {
+    let raw = p.to_string_lossy();
+    if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+        std::path::PathBuf::from(format!(r"\\{}", rest))
+    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        std::path::PathBuf::from(rest)
+    } else {
+        p.to_path_buf()
+    }
+}
+
+// The app manifest is requireAdministrator, and Windows silently skips elevated
+// programs listed in the HKCU Run key. So autostart uses a Scheduled Task that
+// runs at logon with highest privileges (no UAC prompt). The user's choice is
+// stored in %APPDATA%\DigiManager\autostart.json ("1" = on, "0" = off).
+const AUTOSTART_TASK_NAME: &str = "DigiManager";
+const AUTOSTART_RUN_KEY: &str = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+
+#[cfg(target_os = "windows")]
+fn autostart_pref_path() -> Option<std::path::PathBuf> {
+    let base = std::env::var_os("APPDATA")?;
+    Some(std::path::PathBuf::from(base).join("DigiManager").join("autostart.json"))
+}
+
+/// Some(true/false) when the user (or first-run default) has decided, None if never decided.
+#[cfg(target_os = "windows")]
+fn read_autostart_pref() -> Option<bool> {
+    let content = std::fs::read_to_string(autostart_pref_path()?).ok()?;
+    if content.contains("\"enabled\": true") || content.contains("\"enabled\":true") {
+        Some(true)
+    } else if content.contains("\"enabled\": false") || content.contains("\"enabled\":false") {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn write_autostart_pref(enabled: bool) {
+    if let Some(path) = autostart_pref_path() {
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(path, format!("{{\"enabled\": {}}}", enabled));
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn remove_legacy_run_key() {
+    let _ = create_command("reg")
+        .args(&["delete", AUTOSTART_RUN_KEY, "/v", "DigiManager", "/f"])
+        .output();
+}
+
+#[cfg(target_os = "windows")]
+fn legacy_run_key_exists() -> bool {
+    create_command("reg")
+        .args(&["query", AUTOSTART_RUN_KEY, "/v", "DigiManager"])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+}
+
+#[cfg(target_os = "windows")]
+fn xml_escape(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+#[cfg(target_os = "windows")]
+fn create_autostart_task() -> bool {
+    let current_exe = match std::env::current_exe() {
+        Ok(p) => p,
+        Err(_) => return false,
+    };
+    let clean_exe = normalize_windows_exe_path(&current_exe);
+    if !clean_exe.exists() {
+        return false;
+    }
+    let exe_str = clean_exe.to_string_lossy().to_string();
+    let work_dir = clean_exe.parent().map(|d| d.to_string_lossy().to_string()).unwrap_or_default();
+    let user = match (std::env::var("USERDOMAIN"), std::env::var("USERNAME")) {
+        (Ok(d), Ok(u)) => format!("{}\\{}", d, u),
+        (_, Ok(u)) => u,
+        _ => String::new(),
+    };
+    let user_xml = if user.is_empty() {
+        String::new()
+    } else {
+        format!("<UserId>{}</UserId>", xml_escape(&user))
+    };
+    let xml = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\
+<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\
+<Triggers><LogonTrigger><Enabled>true</Enabled>{u}</LogonTrigger></Triggers>\
+<Principals><Principal id=\"Author\">{u}<LogonType>InteractiveToken</LogonType><RunLevel>HighestAvailable</RunLevel></Principal></Principals>\
+<Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\
+<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\
+<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\
+<StartWhenAvailable>true</StartWhenAvailable>\
+<ExecutionTimeLimit>PT0S</ExecutionTimeLimit><Enabled>true</Enabled></Settings>\
+<Actions Context=\"Author\"><Exec><Command>{c}</Command><Arguments>--minimized</Arguments><WorkingDirectory>{w}</WorkingDirectory></Exec></Actions>\
+</Task>",
+        u = user_xml,
+        c = xml_escape(&exe_str),
+        w = xml_escape(&work_dir),
+    );
+    let mut bytes: Vec<u8> = vec![0xFF, 0xFE];
+    for unit in xml.encode_utf16() {
+        bytes.extend_from_slice(&unit.to_le_bytes());
+    }
+    let tmp = std::env::temp_dir().join("digimanager_autostart_task.xml");
+    if std::fs::write(&tmp, &bytes).is_err() {
+        return false;
+    }
+    let ok = create_command("schtasks")
+        .args(&["/Create", "/TN", AUTOSTART_TASK_NAME, "/XML", &tmp.to_string_lossy(), "/F"])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    let _ = std::fs::remove_file(&tmp);
+    ok
+}
+
+#[cfg(target_os = "windows")]
+fn delete_autostart_task() {
+    let _ = create_command("schtasks")
+        .args(&["/Delete", "/TN", AUTOSTART_TASK_NAME, "/F"])
+        .output();
+}
+
+#[cfg(target_os = "windows")]
+fn autostart_task_exists() -> bool {
+    create_command("schtasks")
+        .args(&["/Query", "/TN", AUTOSTART_TASK_NAME])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+}
+
+/// Called once at startup: first run -> default ON, remembered choice is never overridden.
+#[cfg(target_os = "windows")]
+fn sync_autostart_on_startup() {
+    match read_autostart_pref() {
+        Some(true) => {
+            create_autostart_task(); // refresh exe path after updates / moves
+            remove_legacy_run_key();
+        }
+        Some(false) => {
+            delete_autostart_task();
+            remove_legacy_run_key();
+        }
+        None => {
+            // Existing user from an older version: they had the Run key only if they wanted it on.
+            // A brand new user has nothing -> default ON.
+            // Old users who turned it OFF are handled by the frontend via migrate_autostart_choice
+            // (legacy localStorage flag), which runs right after launch.
+            let had_run_key = legacy_run_key_exists();
+            let _ = had_run_key;
+            if create_autostart_task() {
+                write_autostart_pref(true);
+            }
+            remove_legacy_run_key();
+        }
+    }
+}
+
+/// Frontend passes the legacy "user turned it off" flag (from old versions) once.
+#[tauri::command]
+fn migrate_autostart_choice(legacy_disabled: bool) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        if legacy_disabled && read_autostart_pref() != Some(false) {
+            write_autostart_pref(false);
+            delete_autostart_task();
+            remove_legacy_run_key();
+        }
+    }
+    let _ = legacy_disabled;
+    get_autostart_status()
+}
+
 #[tauri::command]
 fn get_autostart_status() -> bool {
     #[cfg(target_os = "windows")]
     {
-        let output = create_command("reg")
-            .args(&["query", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run", "/v", "DigiManager"])
-            .output();
-        if let Ok(out) = output {
-            return out.status.success();
-        }
+        return match read_autostart_pref() {
+            Some(v) => v,
+            None => autostart_task_exists(),
+        };
     }
+    #[allow(unreachable_code)]
     false
 }
 
@@ -445,37 +626,20 @@ fn set_autostart_status(enabled: bool) -> bool {
     #[cfg(target_os = "windows")]
     {
         if enabled {
-            if let Ok(current_exe) = std::env::current_exe() {
-                let exe_str = current_exe.to_string_lossy().to_string();
-                let reg_val = format!("\"{}\" --minimized", exe_str);
-                let output = create_command("reg")
-                    .args(&[
-                        "add",
-                        "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run",
-                        "/v",
-                        "DigiManager",
-                        "/t",
-                        "REG_SZ",
-                        "/d",
-                        &reg_val,
-                        "/f",
-                    ])
-                    .output();
-                return output.map(|o| o.status.success()).unwrap_or(false);
+            if create_autostart_task() {
+                remove_legacy_run_key();
+                write_autostart_pref(true);
+                return true;
             }
+            return false;
         } else {
-            let output = create_command("reg")
-                .args(&[
-                    "delete",
-                    "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run",
-                    "/v",
-                    "DigiManager",
-                    "/f",
-                ])
-                .output();
-            return output.map(|o| o.status.success()).unwrap_or(false);
+            write_autostart_pref(false);
+            delete_autostart_task();
+            remove_legacy_run_key();
+            return true;
         }
     }
+    #[allow(unreachable_code)]
     false
 }
 
@@ -792,6 +956,7 @@ struct ClearGameCacheResult {
     manifests_deleted_count: usize,
     deleted_manifests: Vec<String>,
     depots_detected: Vec<String>,
+    appinfo_deleted: bool,
 }
 
 fn get_all_steam_library_paths() -> Vec<String> {
@@ -899,17 +1064,61 @@ fn get_all_steam_library_paths() -> Vec<String> {
     clean_paths
 }
 
+fn resilient_remove_dir_all<P: AsRef<std::path::Path>>(path: P) -> bool {
+    let p = path.as_ref();
+    if !p.exists() {
+        return false;
+    }
+    if std::fs::remove_dir_all(p).is_ok() {
+        return true;
+    }
+    fn clean_entries(dir: &std::path::Path) {
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                let ep = entry.path();
+                if let Ok(meta) = ep.symlink_metadata() {
+                    let mut perms = meta.permissions();
+                    if perms.readonly() {
+                        perms.set_readonly(false);
+                        let _ = std::fs::set_permissions(&ep, perms);
+                    }
+                }
+                if ep.is_dir() {
+                    clean_entries(&ep);
+                    let _ = std::fs::remove_dir(&ep);
+                } else {
+                    let _ = std::fs::remove_file(&ep);
+                }
+            }
+        }
+    }
+    clean_entries(p);
+    std::fs::remove_dir_all(p).is_ok()
+}
 
 #[tauri::command]
 async fn clear_game_cache(
     app: tauri::AppHandle,
     game_id: String,
     extra_depot_ids: Vec<String>,
+    clear_appinfo: Option<bool>,
 ) -> Result<ClearGameCacheResult, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let clean_game_id = game_id.trim();
         if clean_game_id.is_empty() {
             return Err("Game ID cannot be empty".to_string());
+        }
+
+        let do_clear_appinfo = clear_appinfo.unwrap_or(false);
+
+        // If clear_appinfo is requested, shut down Steam thoroughly first to unlock files
+        if do_clear_appinfo {
+            #[cfg(target_os = "windows")]
+            {
+                if is_steam_running() {
+                    kill_steam_thoroughly();
+                }
+            }
         }
 
         let mut steam_path = r"C:\Program Files (x86)\Steam".to_string();
@@ -918,6 +1127,7 @@ async fn clear_game_cache(
                 steam_path = path;
             }
         }
+        let steam_dir = std::path::Path::new(&steam_path);
 
         // 1. Gather all steam library paths (including C:\SteamLibrary and other drives)
         let library_paths = get_all_steam_library_paths();
@@ -932,14 +1142,14 @@ async fn clear_game_cache(
             }
         }
 
-        // 2. Scan and parse appmanifest_<game_id>.acf in each library before deleting
+        // 2. Scan and parse appmanifest_<game_id>.acf in each library to discover depots and delete .acf
         let mut acf_paths_deleted = Vec::new();
         let mut downloading_deleted = false;
 
         for lib in &library_paths {
             let manifest_path = std::path::PathBuf::from(lib).join("steamapps").join(format!("appmanifest_{}.acf", clean_game_id));
             if manifest_path.exists() {
-                // Read and extract InstalledDepots
+                // Read and extract InstalledDepots for informational discovery
                 if let Ok(content) = std::fs::read_to_string(&manifest_path) {
                     let mut in_depots = false;
                     for line in content.lines() {
@@ -963,18 +1173,23 @@ async fn clear_game_cache(
                         }
                     }
                 }
-
                 if std::fs::remove_file(&manifest_path).is_ok() {
                     acf_paths_deleted.push(manifest_path.to_string_lossy().to_string());
                 }
             }
 
-            // Check downloading folder
+            // Check and clean downloading folder (steamapps/downloading/<game_id>)
             let downloading_path = std::path::PathBuf::from(lib).join("steamapps").join("downloading").join(clean_game_id);
             if downloading_path.exists() {
-                if std::fs::remove_dir_all(&downloading_path).is_ok() {
+                if resilient_remove_dir_all(&downloading_path) {
                     downloading_deleted = true;
                 }
+            }
+
+            // Also check temporary download chunks (steamapps/temp/<game_id>)
+            let temp_download_path = std::path::PathBuf::from(lib).join("steamapps").join("temp").join(clean_game_id);
+            if temp_download_path.exists() {
+                let _ = resilient_remove_dir_all(&temp_download_path);
             }
         }
 
@@ -1020,7 +1235,43 @@ async fn clear_game_cache(
         // Always also check clean_game_id itself
         depots_set.insert(clean_game_id.to_string());
 
-        // 5. Delete matching manifest files in depotcache
+        // 5. If clear_appinfo is true, delete appcache/appinfo.vdf and packageinfo.vdf
+        let mut appinfo_deleted = false;
+        if do_clear_appinfo && steam_dir.exists() {
+            let appcache_dir = steam_dir.join("appcache");
+            if appcache_dir.exists() {
+                let appinfo_path = appcache_dir.join("appinfo.vdf");
+                if appinfo_path.exists() {
+                    if let Ok(meta) = appinfo_path.metadata() {
+                        let mut perms = meta.permissions();
+                        perms.set_readonly(false);
+                        let _ = std::fs::set_permissions(&appinfo_path, perms);
+                    }
+                    if std::fs::remove_file(&appinfo_path).is_ok() {
+                        appinfo_deleted = true;
+                    }
+                }
+
+                let packageinfo_path = appcache_dir.join("packageinfo.vdf");
+                if packageinfo_path.exists() {
+                    if let Ok(meta) = packageinfo_path.metadata() {
+                        let mut perms = meta.permissions();
+                        perms.set_readonly(false);
+                        let _ = std::fs::set_permissions(&packageinfo_path, perms);
+                    }
+                    let _ = std::fs::remove_file(&packageinfo_path);
+                }
+
+                for sub in &["httpcache", "stats"] {
+                    let sub_path = appcache_dir.join(sub);
+                    if sub_path.exists() {
+                        let _ = std::fs::remove_dir_all(&sub_path);
+                    }
+                }
+            }
+        }
+
+        // 6. Delete matching manifest files in depotcache
         let mut deleted_manifests = Vec::new();
         if let Ok(depotcache) = get_steam_depotcache_dir() {
             if depotcache.exists() {
@@ -1056,6 +1307,7 @@ async fn clear_game_cache(
             manifests_deleted_count: deleted_manifests.len(),
             deleted_manifests,
             depots_detected: depots_vec,
+            appinfo_deleted,
         })
     }).await.map_err(|e| format!("Task failed: {}", e))?
 }
@@ -4446,9 +4698,8 @@ pub fn run() {
                 .build(app)?;
 
             // 2. Refresh autostart registry to keep current exe path up to date if enabled
-            if get_autostart_status() {
-                let _ = set_autostart_status(true);
-            }
+            #[cfg(target_os = "windows")]
+            std::thread::spawn(|| sync_autostart_on_startup());
 
             // Register custom protocol (digimanager://)
             register_digimanager_protocol();
@@ -4496,6 +4747,7 @@ pub fn run() {
             get_steam_profile_name,
             get_steam_path,
             get_autostart_status,
+            migrate_autostart_choice,
             set_autostart_status,
             get_diby_path,
             check_lua_file, 

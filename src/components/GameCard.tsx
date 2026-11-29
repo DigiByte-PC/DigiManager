@@ -36,19 +36,19 @@ export const GameCard: React.FC<GameCardProps> = ({ game, onOpenContextMenu }) =
     (game.patch_launch_options_enabled && game.patch_launch_options_template && game.patch_launch_options_template.trim())
   );
 
-  let btnText = 'รีดีม';
+  let btnText = 'เปิดใช้งาน';
   let btnDisabled = false;
 
   if (isRedeemed) {
     if (hasLua) {
-      btnText = 'รีดีมแล้ว';
+      btnText = 'เปิดใช้งานแล้ว';
       btnDisabled = true;
     } else {
-      btnText = 'รีดีมอีกครั้ง';
+      btnText = 'เปิดใช้งานอีกครั้ง';
       btnDisabled = false;
     }
   } else {
-    btnText = 'รีดีม';
+    btnText = 'เปิดใช้งาน';
     btnDisabled = false;
   }
 
@@ -197,7 +197,7 @@ export const GameCard: React.FC<GameCardProps> = ({ game, onOpenContextMenu }) =
               </Tooltip>
             </div>
             <div className="text-[10px] text-zinc-450 font-medium truncate">
-              รีดีม: {game.redeemed_by ? (
+              เปิดใช้งานโดย: {game.redeemed_by ? (
                 <span className="text-zinc-300 font-semibold">{maskId(game.redeemed_by)}</span>
               ) : (
                 <span className="text-zinc-500">-</span>

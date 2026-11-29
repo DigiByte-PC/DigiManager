@@ -46,6 +46,7 @@ function AppContent() {
     isStoreConnected,
     setIsStoreConnected,
     setIsDbConnected,
+    handleSessionExpired,
     isDevNoUpdate
   } = useAppContext();
 
@@ -84,32 +85,26 @@ function AppContent() {
       // Immediately check for update in background
       checkAppUpdateGlobal({ forceModal: true }).catch(() => {});
 
-      // Enable autostart with Windows by default ONLY on fresh first launch (never overrides user choice)
-      const autostartConfigured = localStorage.getItem('digimanager_autostart_configured');
+      // Sync and respect autostart choice:
+      // - First-run users get autostart ON by default in background via backend
+      // - Users who explicitly turned it off in older versions are respected and migrated
       const isExplicitlyDisabled = localStorage.getItem('digimanager_autostart_disabled') === 'true';
       const cachedUser = localStorage.getItem('user');
       const hasSeenOnboarding = localStorage.getItem('hasSeenOnboarding');
-
-      if (!isExplicitlyDisabled && autostartConfigured === null) {
-        // Only auto-enable for brand new users downloading for the first time
-        const isFreshUser = !hasSeenOnboarding && !cachedUser;
-        if (isFreshUser) {
-          try {
-            const ok = await invoke<boolean>('set_autostart_status', { enabled: true });
-            if (ok) {
-              localStorage.setItem('digimanager_autostart_configured', 'true');
-            }
-          } catch (e) {
-            console.error('Failed to enable default autostart on boot:', e);
-          }
-        } else {
-          // Existing user who updated: mark configured so we respect their existing registry choice
-          localStorage.setItem('digimanager_autostart_configured', 'true');
-        }
+      try {
+        await invoke<boolean>('migrate_autostart_choice', { legacyDisabled: isExplicitlyDisabled });
+      } catch (e) {
+        console.warn('Autostart migration error:', e);
       }
 
       if (cachedUser) {
         try {
+          const cachedToken = localStorage.getItem('digibyte_api_token');
+          if (!cachedToken) {
+            handleSessionExpired();
+            setIsInitializing(false);
+            return;
+          }
           const parsed = JSON.parse(cachedUser);
           setUser(parsed);
 

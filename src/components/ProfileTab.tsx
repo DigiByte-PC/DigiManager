@@ -113,7 +113,7 @@ export const ProfileTab: React.FC = () => {
 
           {/* Redeemed Count Card */}
           <div className="bg-zinc-950 border border-zinc-800 p-6 rounded-xl flex items-center justify-between shadow-sm">
-            <span className="text-sm font-bold text-zinc-300">รีดีมแล้ว</span>
+            <span className="text-sm font-bold text-zinc-300">เปิดใช้งานแล้ว</span>
             <div className="text-3xl font-extrabold text-white">
               {redeemedCount} <span className="text-xs font-medium text-zinc-400">เกม</span>
             </div>
@@ -121,7 +121,7 @@ export const ProfileTab: React.FC = () => {
 
           {/* Not Redeemed Count Card */}
           <div className="bg-zinc-950 border border-zinc-800 p-6 rounded-xl flex items-center justify-between shadow-sm">
-            <span className="text-sm font-bold text-zinc-300">ยังไม่รีดีม</span>
+            <span className="text-sm font-bold text-zinc-300">ยังไม่เปิดใช้งาน</span>
             <div className="text-3xl font-extrabold text-white">
               {notRedeemedCount} <span className="text-xs font-medium text-zinc-400">เกม</span>
             </div>
